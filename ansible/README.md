@@ -19,7 +19,9 @@ installed for RoomCurve to start and control from its UI.
   Node.js 20+ from Debian, so NodeSource is not needed.
 - A working home network and, for actual audio, a supported USB audio device.
 
-Run the playbook from the RoomCurve checkout on the Ansible controller:
+Run the playbook from the RoomCurve checkout on the Ansible controller. The
+controller needs Ansible (`ansible-core`) or [uv](https://docs.astral.sh/uv/),
+which can run it without a global install:
 
 ```bash
 cd RoomCurve
@@ -30,6 +32,17 @@ ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --syntax-check
 ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --check --diff
 ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml
 ```
+
+Using `uvx` instead of installing Ansible globally:
+
+```bash
+uvx --from ansible-core ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --syntax-check
+uvx --from ansible-core ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --check --diff
+uvx --from ansible-core ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml
+```
+
+In the other playbook examples below, replace `ansible-playbook` with
+`uvx --from ansible-core ansible-playbook` when using `uvx`.
 
 `--check` is most useful after a first successful run. On a brand-new target
 the check cannot see files or users that the real run would create.
@@ -85,7 +98,12 @@ change `roomcurve_camilladsp_version`, update the checksum map for `amd64` and
 From the repository root, `npm run test:os` (or `node test/roomcurve-os.js`)
 checks the provisioning files and the watcher's FFmpeg command construction.
 `ansible-lint ansible/site.yml ansible/spdif.yml ansible/receivers.yml` and
-`--syntax-check` are also useful before opening a change.
+`--syntax-check` are also useful before opening a change. With `uvx`:
+
+```bash
+uvx --from ansible-lint ansible-lint ansible/site.yml ansible/spdif.yml ansible/receivers.yml
+uvx --from ansible-core ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --syntax-check
+```
 
 ## Getting the browser URL
 
