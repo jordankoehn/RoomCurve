@@ -1,0 +1,7 @@
+---
+- name: Add the optional CM6202 S/PDIF/Toslink input bridge
+  hosts: roomcurve_os
+  become: true
+
+  roles:
+    - roomcurve_spdif

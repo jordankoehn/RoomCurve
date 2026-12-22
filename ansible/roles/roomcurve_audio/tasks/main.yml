@@ -1,0 +1,51 @@
+---
+- name: Install the PipeWire audio stack
+  ansible.builtin.apt:
+    name: "{{ roomcurve_audio_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Ensure the RoomCurve user belongs to the audio group
+  ansible.builtin.user:
+    name: "{{ roomcurve_user }}"
+    groups: "{{ roomcurve_audio_group }}"
+    append: true
+  register: roomcurve_audio_membership
+
+- name: Restart the user manager after an audio group change
+  ansible.builtin.systemd_service:
+    name: "user@{{ roomcurve_uid }}.service"
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - roomcurve_audio_membership.changed
+
+- name: Enable and start PipeWire and WirePlumber user units
+  ansible.builtin.command:
+    cmd: >-
+      systemctl --user enable --now
+      pipewire.socket pipewire-pulse.socket
+      pipewire.service pipewire-pulse.service wireplumber.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Check the PulseAudio-compatible PipeWire socket
+  ansible.builtin.command:
+    cmd: pactl info
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_pactl_info
+  changed_when: false
+  until: roomcurve_pactl_info.rc == 0
+  retries: 10
+  delay: 1
+  when: not ansible_check_mode

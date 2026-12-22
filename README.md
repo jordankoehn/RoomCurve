@@ -99,6 +99,14 @@ pick the real sound card as output (in the wizard's System step or in Listening 
 The Mac build has no paid Apple signature, so macOS says it "can't verify" RoomCurve. The first time: click *Done*, then System Settings > Privacy & Security > *Open Anyway*; or run once in Terminal: `sudo xattr -cr /Applications/RoomCurve.app` (do the same for the `camilladsp` file if macOS blocks it).
 Manual: [English](docs/RoomCurve%20Manual.pdf) · [Italiano](docs/Manuale%20RoomCurve.pdf). The program and the installer are in English and Italian.
 
+## Headless server (Linux / Raspberry Pi / Docker)
+RoomCurve Server runs without a monitor, Electron or Xvfb as a plain Node process:
+```bash
+npm install                 # once
+npm run server              # or: node server/headless.js
+```
+Requirements: Node 20+, PulseAudio/PipeWire (`pactl`) and CamillaDSP 4. Stable port and secret code are saved in `~/.config/RoomCurve/server.json`; open `http://MINI-PC-ADDRESS:8780/?k=CODE` from a phone or another PC on the home network. Home network only; do not open router ports. Docker: `docker compose -f server/docker-compose.yml up --build`. systemd unit: `server/roomcurve-server.service`. To provision a dedicated Debian 13 mini PC, Raspberry Pi or Orange Pi with Ansible (including an optional CM6202 Toslink input bridge), see [`ansible/README.md`](ansible/README.md). Details: [`server/README-EN.md`](server/README-EN.md).
+
 ## How it is built
 | Part | What it does | Runs on the audio in real time? |
 |---|---|---|
@@ -161,6 +169,14 @@ l'AppImage, il .deb o il .rpm per Linux (su Fedora puoi usare il pacchetto RPM p
 il .dmg per Mac. Su Linux e Mac serve anche il programma `camilladsp` versione 4 (dalla 4.0 alla 4.1.x, consigliata la 4.1.3; la 5 beta non è ancora supportata; su Linux il file `camilladsp-linux-pulseaudio-amd64`, più il pacchetto `libasound2-plugins` o, su Fedora, `alsa-plugins-pulseaudio`)
 nella cartella home o nel PATH; su Mac anche BlackHole 16ch.
 Manuale completo: [`docs/Manuale RoomCurve.pdf`](docs/Manuale%20RoomCurve.pdf). Programma e installazione in italiano e inglese.
+
+## Server headless (Linux / Raspberry Pi / Docker)
+RoomCurve Server gira senza monitor, senza Electron e senza Xvfb come normale processo Node:
+```bash
+npm install                 # una volta sola
+npm run server              # oppure: node server/headless.js
+```
+Servono Node 20+, PulseAudio/PipeWire (`pactl`) e CamillaDSP 4. Porta e codice stabili sono salvati in `~/.config/RoomCurve/server.json`; apri `http://INDIRIZZO-DEL-MINI-PC:8780/?k=CODICE` dal telefono o da un altro PC sulla rete di casa. Solo rete di casa: non aprire porte sul router. Docker: `docker compose -f server/docker-compose.yml up --build`. Servizio systemd: `server/roomcurve-server.service`. Per preparare con Ansible un mini PC, Raspberry Pi o Orange Pi dedicato con Debian 13 (con l'opzionale ponte d'ingresso Toslink CM6202), vedi [`ansible/README.md`](ansible/README.md). Dettagli: [`server/README-IT.md`](server/README-IT.md).
 
 ## License / Licenza
 GPL-3.0-or-later (from version 3.6.2; earlier versions were MIT), see `LICENSE.txt`. Copyright (C) 2026 orlandinialle12 and RoomCurve contributors. You can use, change and share RoomCurve; anyone who distributes a modified version must publish its source code under the same licence. / Puoi usare, modificare e condividere RoomCurve; chi distribuisce una versione modificata deve pubblicarne il codice con la stessa licenza. Third-party components in `THIRD-PARTY.txt`.

@@ -1,0 +1,9 @@
+---
+profile: basic
+skip_list:
+  # Shared appliance variables intentionally use the roomcurve_* namespace
+  # rather than one prefix per role.
+  - var-naming[no-role-prefix]
+  # User-scope systemctl commands need XDG_RUNTIME_DIR and HOME for the
+  # dedicated RoomCurve user; the systemd module does not preserve that setup.
+  - command-instead-of-module

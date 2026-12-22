@@ -1,0 +1,22 @@
+---
+# Shared identity and paths. Override these in group_vars/all.yml.
+roomcurve_user: roomcurve
+roomcurve_group: roomcurve
+roomcurve_home: /home/roomcurve
+roomcurve_audio_group: audio
+
+# RoomCurve OS targets 64-bit Debian 13 systems. Debian derivatives can set
+# roomcurve_skip_os_check to true when their release metadata differs.
+roomcurve_supported_architectures:
+  - x86_64
+  - aarch64
+roomcurve_skip_os_check: false
+
+roomcurve_node_bin: /usr/bin/node
+roomcurve_base_packages:
+  - ca-certificates
+  - curl
+  - gzip
+  - nodejs
+  - python3
+  - tar

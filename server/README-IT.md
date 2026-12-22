@@ -53,6 +53,11 @@ Se ti serve il microfono collegato al mini PC, usa il server normale qui sopra.
 ## PulseAudio e musica stereo
 Il vecchio PulseAudio (non PipeWire) manda da solo la musica stereo a tutte le casse. Per tenerla davanti aggiungi `remixing-use-all-sink-channels = no` a `~/.config/pulse/daemon.conf` e riavvia.
 
+Per un Raspberry Pi, Orange Pi o mini PC dedicato con Debian 13, usa i
+playbook Ansible in [`../ansible/README.md`](../ansible/README.md): installano
+lo stesso server headless Node come servizio utente systemd con PipeWire, più
+l'opzionale ponte d'ingresso Toslink CM6202.
+
 ## Limiti onesti
 - Schede USB 5.1/7.1: canali, ordine e frequenza vanno verificati sul
   modello vero. Non tutte espongono 6/8 canali su Linux.

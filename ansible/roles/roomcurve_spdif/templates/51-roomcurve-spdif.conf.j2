@@ -1,0 +1,18 @@
+# Managed by Ansible.
+# Keep PipeWire away from the CM6202 capture node so the S/PDIF watcher can
+# read the raw IEC 61937 stream through ALSA. The playback side of the same
+# card stays owned by PipeWire and remains selectable in RoomCurve.
+monitor.alsa.rules = [
+  {
+    matches = [
+      {
+        node.name = {{ roomcurve_spdif_source_match | to_json }}
+      }
+    ]
+    actions = {
+      update-props = {
+        node.disabled = true
+      }
+    }
+  }
+]

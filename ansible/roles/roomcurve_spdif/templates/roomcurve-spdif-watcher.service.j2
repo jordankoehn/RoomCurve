@@ -1,0 +1,23 @@
+[Unit]
+Description=RoomCurve CM6202 S/PDIF/Toslink input bridge
+Wants=pipewire-pulse.socket
+After=pipewire-pulse.socket roomcurve-server.service
+
+[Service]
+Type=simple
+Environment="CAPTURE_DEV={{ roomcurve_spdif_capture_device }}"
+Environment="SPDIF_SINK={{ roomcurve_spdif_sink }}"
+Environment="PULSE_SINK={{ roomcurve_spdif_sink }}"
+Environment="SPDIF_SAMPLE_RATE={{ roomcurve_spdif_sample_rate | int }}"
+Environment="SPDIF_CHUNK_FRAMES={{ roomcurve_spdif_chunk_frames | int }}"
+Environment="SPDIF_DEBOUNCE_CHUNKS={{ roomcurve_spdif_debounce_chunks | int }}"
+ExecStart=/usr/bin/python3 {{ roomcurve_spdif_install_dir }}/spdif_watcher.py
+Restart=always
+RestartSec=3
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=default.target

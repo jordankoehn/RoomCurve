@@ -1,0 +1,151 @@
+---
+- name: Look up the RoomCurve user
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ roomcurve_user }}"
+    fail_key: false
+
+- name: Check that RoomCurve OS is already provisioned
+  ansible.builtin.stat:
+    path: /etc/systemd/user/roomcurve-server.service
+  register: roomcurve_spdif_server_unit
+
+- name: Require the RoomCurve user and server unit
+  ansible.builtin.assert:
+    that:
+      - roomcurve_user in (ansible_facts['getent_passwd'] | default({}))
+      - roomcurve_spdif_server_unit.stat.exists
+    fail_msg: Run ansible/site.yml first; the S/PDIF bridge is an optional add-on.
+    quiet: true
+
+- name: Remember the RoomCurve user id
+  ansible.builtin.set_fact:
+    roomcurve_uid: "{{ ansible_facts['getent_passwd'][roomcurve_user][1] }}"
+
+- name: Start the RoomCurve systemd user manager
+  ansible.builtin.systemd_service:
+    name: "user@{{ roomcurve_uid }}.service"
+    state: started
+  when: not ansible_check_mode
+
+- name: Wait for the RoomCurve user manager socket
+  ansible.builtin.wait_for:
+    path: "/run/user/{{ roomcurve_uid }}/systemd/private"
+    timeout: 20
+  when: not ansible_check_mode
+
+- name: Install the S/PDIF bridge packages
+  ansible.builtin.apt:
+    name: "{{ roomcurve_spdif_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the S/PDIF bridge directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_spdif_install_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the S/PDIF watcher
+  ansible.builtin.copy:
+    src: spdif_watcher.py
+    dest: "{{ roomcurve_spdif_install_dir }}/spdif_watcher.py"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart RoomCurve S/PDIF watcher
+
+- name: Allow the audio group to access the CM6202 sound nodes
+  ansible.builtin.template:
+    src: 99-roomcurve-cm6202.rules.j2
+    dest: "{{ roomcurve_spdif_udev_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload udev rules
+    - Trigger udev sound devices
+  when: roomcurve_spdif_manage_udev | bool
+
+- name: Create the WirePlumber configuration directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_spdif_wireplumber_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: roomcurve_spdif_manage_wireplumber | bool
+
+- name: Hide the CM6202 capture node from PipeWire
+  ansible.builtin.template:
+    src: 51-roomcurve-spdif.conf.j2
+    dest: "{{ roomcurve_spdif_wireplumber_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart WirePlumber
+  when: roomcurve_spdif_manage_wireplumber | bool
+
+- name: Install the S/PDIF watcher systemd user unit
+  ansible.builtin.template:
+    src: roomcurve-spdif-watcher.service.j2
+    dest: /etc/systemd/user/roomcurve-spdif-watcher.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload RoomCurve user manager
+    - Restart RoomCurve S/PDIF watcher
+
+- name: Reload RoomCurve user systemd units
+  ansible.builtin.command:
+    cmd: systemctl --user daemon-reload
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start the S/PDIF watcher
+  ansible.builtin.command:
+    cmd: systemctl --user enable --now roomcurve-spdif-watcher.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_spdif_enable_result
+  changed_when: "'Created symlink' in (roomcurve_spdif_enable_result.stdout ~ roomcurve_spdif_enable_result.stderr)"
+  when: not ansible_check_mode
+
+- name: Apply pending S/PDIF watcher changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Check the S/PDIF watcher user service
+  ansible.builtin.command:
+    cmd: systemctl --user is-active --quiet roomcurve-spdif-watcher.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_spdif_service_active
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Warn when the S/PDIF capture device is not ready yet
+  ansible.builtin.debug:
+    msg: >-
+      The S/PDIF watcher is enabled but not active yet. This is expected if
+      the CM6202 is not connected or RoomCurve has not created its sink.
+      Check its log with:
+      journalctl _SYSTEMD_USER_UNIT=roomcurve-spdif-watcher.service -f
+  when:
+    - not ansible_check_mode
+    - roomcurve_spdif_service_active.rc != 0

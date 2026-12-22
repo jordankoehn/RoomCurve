@@ -1,0 +1,24 @@
+---
+# Copy to group_vars/all.yml and adjust as needed.
+
+# local copies the checkout that contains ansible/; useful for testing this
+# branch before it is released. For a pinned release, set release and choose
+# a roomcurve_version (tag or commit) that includes server/headless.js.
+roomcurve_source_mode: local
+roomcurve_version: ""
+
+roomcurve_server_port: 8780
+
+# Leave empty to let RoomCurve generate and save a stable code in server.json.
+# For a fixed code, store it in an Ansible Vault-encrypted file and use at
+# least 8 URL-safe characters.
+roomcurve_server_key: ""
+
+# Optional CM6202 S/PDIF/Toslink bridge (ansible/spdif.yml).
+roomcurve_spdif_capture_device: "hw:CARD=Device,DEV=0"
+roomcurve_spdif_sink: roomcurve
+roomcurve_spdif_manage_wireplumber: true
+roomcurve_spdif_source_match: "~alsa_input.*(C-Media|CM6202|CM6206|CM106|USB_Audio_Device).*"
+roomcurve_spdif_manage_udev: true
+roomcurve_spdif_usb_vendor_id: "0d8c"
+roomcurve_spdif_usb_product_id: "0102"

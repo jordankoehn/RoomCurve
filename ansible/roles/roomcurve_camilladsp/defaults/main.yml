@@ -1,0 +1,22 @@
+---
+roomcurve_user: roomcurve
+roomcurve_home: /home/roomcurve
+
+roomcurve_camilladsp_version: "4.1.3"
+roomcurve_camilladsp_bin: /usr/local/bin/camilladsp
+roomcurve_camilladsp_cache_dir: /var/cache/roomcurve
+roomcurve_camilladsp_arch_map:
+  x86_64: amd64
+  aarch64: aarch64
+
+# Checksums are for the official PulseAudio release assets. Update both maps
+# together when changing roomcurve_camilladsp_version.
+roomcurve_camilladsp_checksums:
+  "4.1.3":
+    amd64: "357e68f8d2245d97ca682e04db54b4bfa34f11283a9796d695013b225282860d"
+    aarch64: "fb3b2917c4a9a5b9a518445d945256173f48ac8d516f744384dbf88f1466675b"
+
+roomcurve_camilladsp_packages:
+  - libasound2t64
+  - libpulse0
+  - libsndfile1

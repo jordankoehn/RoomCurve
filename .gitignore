@@ -5,3 +5,8 @@ engine/obj/
 build-log.txt
 build-ok.txt
 test/out/
+ansible/inventory/hosts.ini
+ansible/group_vars/all.yml
+
+__pycache__/
+*.pyc

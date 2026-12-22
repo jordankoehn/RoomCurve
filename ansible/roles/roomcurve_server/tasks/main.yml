@@ -1,0 +1,217 @@
+---
+- name: Validate the RoomCurve provisioning settings
+  ansible.builtin.assert:
+    that:
+      - roomcurve_source_mode in ['local', 'release']
+      - (roomcurve_server_port | int) >= 1024 and (roomcurve_server_port | int) <= 65535
+      - >-
+        roomcurve_server_key == ''
+        or (roomcurve_server_key | length >= 8 and roomcurve_server_key is match('^[A-Za-z0-9._~-]+$'))
+      - roomcurve_source_mode != 'release' or roomcurve_version | length > 0
+    fail_msg: >-
+      Check roomcurve_source_mode, roomcurve_version, roomcurve_server_port and
+      roomcurve_server_key. A custom key must be at least 8 URL-safe characters.
+    quiet: true
+
+- name: Check the local RoomCurve checkout
+  ansible.builtin.stat:
+    path: "{{ roomcurve_local_root }}/server/headless.js"
+  delegate_to: localhost
+  become: false
+  register: roomcurve_local_source
+  when: roomcurve_source_mode == 'local'
+
+- name: Require the local RoomCurve runtime files
+  ansible.builtin.assert:
+    that:
+      - roomcurve_local_source.stat.exists
+    fail_msg: >-
+      {{ roomcurve_local_root }}/server/headless.js was not found on the
+      Ansible controller. Run the playbook from the RoomCurve checkout or use
+      roomcurve_source_mode=release.
+    quiet: true
+  when: roomcurve_source_mode == 'local'
+
+- name: Create the RoomCurve runtime directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ roomcurve_install_dir }}"
+    - "{{ roomcurve_install_dir }}/app"
+    - "{{ roomcurve_install_dir }}/server"
+    - /etc/systemd/user
+
+- name: Create the RoomCurve data directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_data_dir }}"
+    state: directory
+    owner: "{{ roomcurve_user }}"
+    group: "{{ roomcurve_group }}"
+    mode: "0750"
+
+- name: Install RoomCurve runtime from the local checkout
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    owner: root
+    group: root
+    mode: preserve
+  loop:
+    - src: "{{ roomcurve_local_root }}/app/"
+      dest: "{{ roomcurve_install_dir }}/app/"
+    - src: "{{ roomcurve_local_root }}/server/headless.js"
+      dest: "{{ roomcurve_install_dir }}/server/headless.js"
+    - src: "{{ roomcurve_local_root }}/package.json"
+      dest: "{{ roomcurve_install_dir }}/package.json"
+    - src: "{{ roomcurve_local_root }}/LICENSE.txt"
+      dest: "{{ roomcurve_install_dir }}/LICENSE.txt"
+    - src: "{{ roomcurve_local_root }}/THIRD-PARTY.txt"
+      dest: "{{ roomcurve_install_dir }}/THIRD-PARTY.txt"
+  when: roomcurve_source_mode == 'local'
+  notify: Restart RoomCurve Server
+
+- name: Install git for release deployments
+  ansible.builtin.apt:
+    name: git
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  when: roomcurve_source_mode == 'release'
+
+- name: Fetch the pinned RoomCurve release
+  ansible.builtin.git:
+    repo: "{{ roomcurve_repo }}"
+    dest: "{{ roomcurve_source_cache_dir }}"
+    version: "{{ roomcurve_version }}"
+    depth: 1
+    force: true
+  when: roomcurve_source_mode == 'release'
+  notify: Restart RoomCurve Server
+
+- name: Install RoomCurve runtime from the fetched release
+  ansible.builtin.copy:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: preserve
+  loop:
+    - src: "{{ roomcurve_source_cache_dir }}/app/"
+      dest: "{{ roomcurve_install_dir }}/app/"
+    - src: "{{ roomcurve_source_cache_dir }}/server/headless.js"
+      dest: "{{ roomcurve_install_dir }}/server/headless.js"
+    - src: "{{ roomcurve_source_cache_dir }}/package.json"
+      dest: "{{ roomcurve_install_dir }}/package.json"
+    - src: "{{ roomcurve_source_cache_dir }}/LICENSE.txt"
+      dest: "{{ roomcurve_install_dir }}/LICENSE.txt"
+    - src: "{{ roomcurve_source_cache_dir }}/THIRD-PARTY.txt"
+      dest: "{{ roomcurve_install_dir }}/THIRD-PARTY.txt"
+  when: roomcurve_source_mode == 'release'
+  notify: Restart RoomCurve Server
+
+- name: Create the RoomCurve environment directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_env_dir }}"
+    state: directory
+    owner: root
+    group: "{{ roomcurve_group }}"
+    mode: "0750"
+
+- name: Write optional RoomCurve server environment settings
+  ansible.builtin.template:
+    src: server.env.j2
+    dest: "{{ roomcurve_env_file }}"
+    owner: root
+    group: "{{ roomcurve_group }}"
+    mode: "0640"
+  no_log: true
+  notify: Restart RoomCurve Server
+
+- name: Install the RoomCurve Server systemd user unit
+  ansible.builtin.template:
+    src: roomcurve-server.service.j2
+    dest: /etc/systemd/user/roomcurve-server.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload RoomCurve user manager
+    - Restart RoomCurve Server
+
+- name: Install the RoomCurve URL helper
+  ansible.builtin.template:
+    src: roomcurve-url.j2
+    dest: /usr/local/bin/roomcurve-url
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Reload RoomCurve user systemd units
+  ansible.builtin.command:
+    cmd: systemctl --user daemon-reload
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start RoomCurve Server
+  ansible.builtin.command:
+    cmd: systemctl --user enable --now roomcurve-server.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_enable_result
+  changed_when: "'Created symlink' in (roomcurve_enable_result.stdout ~ roomcurve_enable_result.stderr)"
+  when: not ansible_check_mode
+
+# Apply unit, environment and application changes before the HTTP checks so
+# a changed secret code/port is tested against the restarted process.
+- name: Apply pending RoomCurve Server restarts
+  ansible.builtin.meta: flush_handlers
+
+- name: Wait for the RoomCurve Server user service
+  ansible.builtin.command:
+    cmd: systemctl --user is-active --quiet roomcurve-server.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_service_active
+  changed_when: false
+  until: roomcurve_service_active.rc == 0
+  retries: 15
+  delay: 1
+  when: not ansible_check_mode
+
+- name: Wait for the RoomCurve Server HTTP port
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ roomcurve_server_port | int }}"
+    timeout: 15
+  when: not ansible_check_mode
+
+- name: Verify that RoomCurve rejects requests without the secret code
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ roomcurve_server_port | int }}/"
+    status_code: 403
+  when: not ansible_check_mode
+
+- name: Verify that RoomCurve accepts the configured secret code
+  ansible.builtin.uri:
+    url: "http://127.0.0.1:{{ roomcurve_server_port | int }}/?k={{ roomcurve_server_key | urlencode }}"
+    status_code: 200
+  no_log: true
+  when:
+    - not ansible_check_mode
+    - roomcurve_server_key | length > 0

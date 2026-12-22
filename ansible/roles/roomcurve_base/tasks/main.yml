@@ -1,0 +1,115 @@
+---
+- name: Check the target architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['architecture'] in roomcurve_supported_architectures
+    fail_msg: >-
+      RoomCurve OS supports 64-bit amd64 (x86_64) and arm64 (aarch64) systems.
+      CamillaDSP does not publish matching PulseAudio builds for 32-bit ARM.
+    quiet: true
+
+- name: Check that the target uses systemd
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['service_mgr'] == 'systemd'
+    fail_msg: RoomCurve OS requires a systemd-based Debian 13 system.
+    quiet: true
+
+- name: Check the Debian 13 base
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['os_family'] == 'Debian'
+      - >-
+        (ansible_facts['distribution_major_version'] | default('') | string) == '13'
+        or (ansible_facts['distribution_release'] | default('') | lower) == 'trixie'
+    fail_msg: >-
+      RoomCurve OS expects Debian 13 (Trixie) or a Debian 13 derivative.
+      Set roomcurve_skip_os_check=true only if the base really is Debian 13.
+    quiet: true
+  when: not (roomcurve_skip_os_check | bool)
+
+- name: Install base packages
+  ansible.builtin.apt:
+    name: "{{ roomcurve_base_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Check the Node.js runtime
+  ansible.builtin.command:
+    cmd: "{{ roomcurve_node_bin }} --version"
+  register: roomcurve_node_version
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Require Node.js 20 or newer
+  ansible.builtin.assert:
+    that:
+      - roomcurve_node_version.rc == 0
+      - (roomcurve_node_version.stdout | regex_replace('^v', '') | split('.') | first | int) >= 20
+    fail_msg: >-
+      RoomCurve Server needs Node.js 20 or newer. Found
+      {{ roomcurve_node_version.stdout | default('no node binary') }}.
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Ensure the audio group exists
+  ansible.builtin.group:
+    name: "{{ roomcurve_audio_group }}"
+    state: present
+
+- name: Create the RoomCurve group
+  ansible.builtin.group:
+    name: "{{ roomcurve_group }}"
+    system: true
+    state: present
+
+- name: Create the RoomCurve user
+  ansible.builtin.user:
+    name: "{{ roomcurve_user }}"
+    group: "{{ roomcurve_group }}"
+    groups: "{{ roomcurve_audio_group }}"
+    append: true
+    system: true
+    shell: /usr/sbin/nologin
+    home: "{{ roomcurve_home }}"
+    create_home: true
+    state: present
+  register: roomcurve_user_result
+
+- name: Look up the RoomCurve user id
+  ansible.builtin.getent:
+    database: passwd
+    key: "{{ roomcurve_user }}"
+    fail_key: false
+
+- name: Remember the RoomCurve user id
+  ansible.builtin.set_fact:
+    roomcurve_uid: >-
+      {{ ((ansible_facts['getent_passwd'] | default({})).get(roomcurve_user) or ['', '1000'])[1] }}
+
+- name: Enable systemd linger for the RoomCurve user
+  ansible.builtin.command:
+    cmd: "loginctl enable-linger {{ roomcurve_user }}"
+    creates: "/var/lib/systemd/linger/{{ roomcurve_user }}"
+
+- name: Start the RoomCurve systemd user manager
+  ansible.builtin.systemd_service:
+    name: "user@{{ roomcurve_uid }}.service"
+    state: started
+  when: not ansible_check_mode
+
+- name: Restart the user manager after a user or group change
+  ansible.builtin.systemd_service:
+    name: "user@{{ roomcurve_uid }}.service"
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - roomcurve_user_result.changed
+
+- name: Wait for the RoomCurve user manager socket
+  ansible.builtin.wait_for:
+    path: "/run/user/{{ roomcurve_uid }}/systemd/private"
+    timeout: 20
+  when: not ansible_check_mode

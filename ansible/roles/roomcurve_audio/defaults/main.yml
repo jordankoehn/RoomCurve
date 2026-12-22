@@ -1,0 +1,10 @@
+---
+roomcurve_user: roomcurve
+roomcurve_home: /home/roomcurve
+roomcurve_audio_group: audio
+roomcurve_audio_packages:
+  - alsa-utils
+  - pipewire
+  - pipewire-pulse
+  - pulseaudio-utils
+  - wireplumber

@@ -1,0 +1,22 @@
+#!/usr/bin/node
+// Print the RoomCurve Server browser URLs from the persisted server.json.
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+
+const dir = process.env.ROOMCURVE_DATA_DIR || {{ roomcurve_data_dir | to_json }};
+const file = path.join(dir, 'server.json');
+let cfg = {};
+try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) {}
+if (!cfg.port || !cfg.key) {
+  console.error('RoomCurve Server has not written ' + file + ' yet.');
+  process.exit(1);
+}
+const ips = Object.values(os.networkInterfaces()).flat()
+  .filter(a => a && a.family === 'IPv4' && !a.internal)
+  .map(a => a.address);
+if (!ips.length) ips.push('127.0.0.1');
+for (const ip of ips) {
+  console.log('http://' + ip + ':' + cfg.port + '/?k=' + encodeURIComponent(cfg.key));
+}

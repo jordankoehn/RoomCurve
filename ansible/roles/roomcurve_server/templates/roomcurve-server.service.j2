@@ -1,0 +1,26 @@
+[Unit]
+Description=RoomCurve Server (headless, browser control)
+Wants=pipewire.socket pipewire-pulse.socket wireplumber.service
+After=pipewire.socket pipewire-pulse.socket pipewire.service pipewire-pulse.service wireplumber.service
+
+[Service]
+Type=simple
+WorkingDirectory={{ roomcurve_install_dir }}
+Environment=ROOMCURVE_DATA_DIR={{ roomcurve_data_dir }}
+Environment=ROOMCURVE_SERVER_PORT={{ roomcurve_server_port | int }}
+EnvironmentFile=-{{ roomcurve_env_file }}
+ExecStart={{ roomcurve_node_bin }} {{ roomcurve_install_dir }}/server/headless.js
+Restart=on-failure
+RestartSec=5
+
+# CamillaDSP is started by RoomCurve as a child process and may request
+# real-time audio scheduling. These limits are inherited by that child.
+LimitRTPRIO=95
+LimitMEMLOCK=infinity
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=default.target

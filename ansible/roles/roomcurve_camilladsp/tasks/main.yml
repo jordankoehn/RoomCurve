@@ -1,0 +1,100 @@
+---
+- name: Check the CamillaDSP architecture
+  ansible.builtin.assert:
+    that:
+      - ansible_facts['architecture'] in roomcurve_camilladsp_arch_map
+    fail_msg: >-
+      No CamillaDSP PulseAudio release asset is mapped for
+      {{ ansible_facts['architecture'] }}.
+    quiet: true
+
+- name: Resolve the CamillaDSP architecture
+  ansible.builtin.set_fact:
+    roomcurve_camilladsp_arch: "{{ roomcurve_camilladsp_arch_map[ansible_facts['architecture']] }}"
+
+- name: Resolve the CamillaDSP asset paths
+  ansible.builtin.set_fact:
+    roomcurve_camilladsp_asset: >-
+      camilladsp-linux-pulseaudio-{{ roomcurve_camilladsp_arch }}.tar.gz
+    roomcurve_camilladsp_archive: >-
+      camilladsp-linux-pulseaudio-{{ roomcurve_camilladsp_version }}-{{ roomcurve_camilladsp_arch }}.tar.gz
+    roomcurve_camilladsp_extract_dir: >-
+      {{ roomcurve_camilladsp_cache_dir }}/camilladsp-{{ roomcurve_camilladsp_version }}-{{ roomcurve_camilladsp_arch }}
+
+- name: Check the pinned CamillaDSP checksum
+  ansible.builtin.assert:
+    that:
+      - roomcurve_camilladsp_version in roomcurve_camilladsp_checksums
+      - roomcurve_camilladsp_arch in roomcurve_camilladsp_checksums[roomcurve_camilladsp_version]
+    fail_msg: >-
+      Add a SHA-256 checksum for CamillaDSP {{ roomcurve_camilladsp_version }}
+      ({{ roomcurve_camilladsp_arch }}) to roomcurve_camilladsp_checksums
+      before changing the version.
+    quiet: true
+
+- name: Install CamillaDSP runtime libraries
+  ansible.builtin.apt:
+    name: "{{ roomcurve_camilladsp_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the RoomCurve cache directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_camilladsp_cache_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Download the pinned CamillaDSP release
+  ansible.builtin.get_url:
+    url: >-
+      https://github.com/HEnquist/camilladsp/releases/download/v{{ roomcurve_camilladsp_version }}/{{ roomcurve_camilladsp_asset }}
+    dest: "{{ roomcurve_camilladsp_cache_dir }}/{{ roomcurve_camilladsp_archive }}"
+    checksum: >-
+      sha256:{{ roomcurve_camilladsp_checksums[roomcurve_camilladsp_version][roomcurve_camilladsp_arch] }}
+    mode: "0644"
+
+- name: Create the CamillaDSP extraction directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_camilladsp_extract_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Extract CamillaDSP
+  ansible.builtin.unarchive:
+    src: "{{ roomcurve_camilladsp_cache_dir }}/{{ roomcurve_camilladsp_archive }}"
+    dest: "{{ roomcurve_camilladsp_extract_dir }}"
+    remote_src: true
+  changed_when: false
+
+- name: Install the CamillaDSP binary
+  ansible.builtin.copy:
+    src: "{{ roomcurve_camilladsp_extract_dir }}/camilladsp"
+    dest: "{{ roomcurve_camilladsp_bin }}"
+    remote_src: true
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart RoomCurve Server
+
+- name: Read the installed CamillaDSP version
+  ansible.builtin.command:
+    cmd: "{{ roomcurve_camilladsp_bin }} --version"
+  register: roomcurve_camilladsp_version_check
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Require CamillaDSP 4
+  ansible.builtin.assert:
+    that:
+      - roomcurve_camilladsp_version_check.rc == 0
+      - roomcurve_camilladsp_version_check.stdout is match('^CamillaDSP 4\\.')
+    fail_msg: >-
+      RoomCurve needs CamillaDSP 4. Found
+      {{ roomcurve_camilladsp_version_check.stdout | default('no camilladsp binary') }}.
+    quiet: true
+  when: not ansible_check_mode

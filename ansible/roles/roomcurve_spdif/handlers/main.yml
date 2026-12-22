@@ -1,0 +1,47 @@
+---
+- name: Reload RoomCurve user manager
+  ansible.builtin.command:
+    cmd: systemctl --user daemon-reload
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Restart RoomCurve S/PDIF watcher
+  ansible.builtin.command:
+    cmd: systemctl --user restart roomcurve-spdif-watcher.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Restart WirePlumber
+  ansible.builtin.command:
+    cmd: systemctl --user restart wireplumber.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  changed_when: true
+  when: not ansible_check_mode
+
+- name: Reload udev rules
+  ansible.builtin.command:
+    cmd: udevadm control --reload-rules
+  changed_when: true
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Trigger udev sound devices
+  ansible.builtin.command:
+    cmd: udevadm trigger --subsystem-match=sound
+  changed_when: true
+  failed_when: false
+  when: not ansible_check_mode

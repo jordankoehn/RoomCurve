@@ -1,0 +1,31 @@
+---
+roomcurve_user: roomcurve
+roomcurve_home: /home/roomcurve
+roomcurve_audio_group: audio
+
+roomcurve_spdif_install_dir: /opt/roomcurve-spdif
+roomcurve_spdif_packages:
+  - alsa-utils
+  - ffmpeg
+  - python3
+  - pulseaudio-utils
+  - udev
+
+# CM6202/CM106 S/PDIF capture device. Check `arecord -l` on the target and
+# override this in group_vars if the ALSA card id is not "Device".
+roomcurve_spdif_capture_device: "hw:CARD=Device,DEV=0"
+roomcurve_spdif_sink: roomcurve
+roomcurve_spdif_sample_rate: 48000
+roomcurve_spdif_chunk_frames: 1024
+roomcurve_spdif_debounce_chunks: 8
+
+# Hide the card's capture node from PipeWire so arecord can read raw IEC 61937
+# through ALSA while PipeWire keeps the playback side of the same card.
+roomcurve_spdif_manage_wireplumber: true
+roomcurve_spdif_source_match: "~alsa_input.*(C-Media|CM6202|CM6206|CM106|USB_Audio_Device).*"
+roomcurve_spdif_wireplumber_file: /etc/wireplumber/wireplumber.conf.d/51-roomcurve-spdif.conf
+
+roomcurve_spdif_manage_udev: true
+roomcurve_spdif_usb_vendor_id: "0d8c"
+roomcurve_spdif_usb_product_id: "0102"
+roomcurve_spdif_udev_file: /etc/udev/rules.d/99-roomcurve-cm6202.rules

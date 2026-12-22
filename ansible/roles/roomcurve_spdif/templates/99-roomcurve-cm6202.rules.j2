@@ -1,0 +1,4 @@
+# Managed by Ansible.
+# Give the dedicated RoomCurve user (member of the audio group) access to the
+# CM6202 playback and capture sound nodes without relying on a desktop login.
+SUBSYSTEM=="sound", ATTRS{idVendor}=="{{ roomcurve_spdif_usb_vendor_id }}", ATTRS{idProduct}=="{{ roomcurve_spdif_usb_product_id }}", GROUP="{{ roomcurve_audio_group }}", MODE="0660"

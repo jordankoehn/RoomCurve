@@ -1,0 +1,5 @@
+[roomcurve_os]
+# Copy this file to hosts.ini and add one line per RoomCurve OS machine.
+# raspberrypi ansible_host=192.168.1.50 ansible_user=admin
+# orangepi ansible_host=192.168.1.60 ansible_user=admin
+# minipc ansible_host=192.168.1.70 ansible_user=admin

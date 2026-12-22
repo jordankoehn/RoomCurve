@@ -1,0 +1,21 @@
+---
+roomcurve_user: roomcurve
+roomcurve_group: roomcurve
+roomcurve_home: /home/roomcurve
+roomcurve_node_bin: /usr/bin/node
+
+# local   = copy the checkout containing ansible/ to the target (default).
+# release = fetch roomcurve_version from roomcurve_repo on the target.
+roomcurve_source_mode: local
+roomcurve_local_root: "{{ playbook_dir | dirname }}"
+roomcurve_repo: "https://github.com/orlandinialle12/RoomCurve.git"
+roomcurve_version: ""
+roomcurve_source_cache_dir: /var/cache/roomcurve/source
+
+roomcurve_install_dir: /opt/roomcurve
+roomcurve_data_dir: /var/lib/roomcurve
+roomcurve_server_port: 8780
+# Empty lets RoomCurve generate and persist a stable code in server.json.
+roomcurve_server_key: ""
+roomcurve_env_dir: /etc/roomcurve
+roomcurve_env_file: /etc/roomcurve/server.env

@@ -1,0 +1,33 @@
+---
+- name: Provision RoomCurve OS
+  hosts: roomcurve_os
+  become: true
+
+  roles:
+    - roomcurve_base
+    - roomcurve_audio
+    - roomcurve_camilladsp
+    - roomcurve_server
+
+  handlers:
+    - name: Reload RoomCurve user manager
+      ansible.builtin.command:
+        cmd: systemctl --user daemon-reload
+      become: true
+      become_user: "{{ roomcurve_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+        HOME: "{{ roomcurve_home }}"
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Restart RoomCurve Server
+      ansible.builtin.command:
+        cmd: systemctl --user restart roomcurve-server.service
+      become: true
+      become_user: "{{ roomcurve_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+        HOME: "{{ roomcurve_home }}"
+      changed_when: true
+      when: not ansible_check_mode
