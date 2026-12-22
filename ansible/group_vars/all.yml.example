@@ -14,6 +14,15 @@ roomcurve_server_port: 8780
 # least 8 URL-safe characters.
 roomcurve_server_key: ""
 
+# Optional audio receivers (ansible/receivers.yml): Bluetooth, AirPlay 2 and
+# Spotify Connect. This name is advertised to phones and computers.
+roomcurve_receiver_name: "RoomCurve"
+roomcurve_bluetooth_adapter: "hci0"
+# Per-service overrides are available, e.g.:
+# roomcurve_airplay_name: "Living Room"
+# roomcurve_spotify_name: "Living Room"
+# roomcurve_bluetooth_name: "Living Room"
+
 # Optional CM6202 S/PDIF/Toslink bridge (ansible/spdif.yml).
 roomcurve_spdif_capture_device: "hw:CARD=Device,DEV=0"
 roomcurve_spdif_sink: roomcurve

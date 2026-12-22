@@ -1,0 +1,154 @@
+---
+- name: Add optional RoomCurve audio receivers
+  hosts: roomcurve_os
+  become: true
+
+  pre_tasks:
+    - name: Look up the RoomCurve user
+      ansible.builtin.getent:
+        database: passwd
+        key: "{{ roomcurve_user }}"
+        fail_key: false
+      tags: always
+
+    - name: Check that RoomCurve OS is already provisioned
+      ansible.builtin.stat:
+        path: /etc/systemd/user/roomcurve-server.service
+      register: roomcurve_receivers_server_unit
+      tags: always
+
+    - name: Require the RoomCurve user and server unit
+      ansible.builtin.assert:
+        that:
+          - roomcurve_user in (ansible_facts['getent_passwd'] | default({}))
+          - roomcurve_receivers_server_unit.stat.exists
+        fail_msg: Run ansible/site.yml first; audio receivers are optional add-ons.
+        quiet: true
+      tags: always
+
+    - name: Remember the RoomCurve user id
+      ansible.builtin.set_fact:
+        roomcurve_uid: "{{ ansible_facts['getent_passwd'][roomcurve_user][1] }}"
+      tags: always
+
+    - name: Start the RoomCurve systemd user manager
+      ansible.builtin.systemd_service:
+        name: "user@{{ roomcurve_uid }}.service"
+        state: started
+      when: not ansible_check_mode
+      tags: always
+
+    - name: Wait for the RoomCurve user manager socket
+      ansible.builtin.wait_for:
+        path: "/run/user/{{ roomcurve_uid }}/systemd/private"
+        timeout: 20
+      when: not ansible_check_mode
+      tags: always
+
+  roles:
+    - role: roomcurve_bluetooth
+      tags: [bluetooth]
+    - role: roomcurve_airplay
+      tags: [airplay]
+    - role: roomcurve_spotify
+      tags: [spotify]
+
+  handlers:
+    - name: Reload RoomCurve user manager
+      ansible.builtin.command:
+        cmd: systemctl --user daemon-reload
+      become: true
+      become_user: "{{ roomcurve_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+        HOME: "{{ roomcurve_home }}"
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Restart RoomCurve Bluetooth receiver
+      ansible.builtin.command:
+        cmd: systemctl --user restart roomcurve-bluetooth.service
+      become: true
+      become_user: "{{ roomcurve_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+        HOME: "{{ roomcurve_home }}"
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Restart RoomCurve AirPlay receiver
+      ansible.builtin.command:
+        cmd: systemctl --user restart roomcurve-airplay.service
+      become: true
+      become_user: "{{ roomcurve_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+        HOME: "{{ roomcurve_home }}"
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Restart RoomCurve Spotify receiver
+      ansible.builtin.command:
+        cmd: systemctl --user restart roomcurve-spotify.service
+      become: true
+      become_user: "{{ roomcurve_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+        HOME: "{{ roomcurve_home }}"
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Reload systemd for NQPTP
+      ansible.builtin.command:
+        cmd: systemctl daemon-reload
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Restart NQPTP
+      ansible.builtin.systemd_service:
+        name: nqptp.service
+        state: restarted
+      when: not ansible_check_mode
+
+    - name: Reload systemd for Bluetooth receivers
+      ansible.builtin.command:
+        cmd: systemctl daemon-reload
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Restart Bluetooth service
+      ansible.builtin.systemd_service:
+        name: bluetooth.service
+        state: restarted
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Restart BlueALSA service
+      ansible.builtin.systemd_service:
+        name: bluealsa.service
+        state: restarted
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Restart Bluetooth pairing agent
+      ansible.builtin.systemd_service:
+        name: "bt-agent@{{ roomcurve_bluetooth_adapter }}.service"
+        state: restarted
+      failed_when: false
+      when:
+        - not ansible_check_mode
+        - roomcurve_bluetooth_ready | default(false) | bool
+
+    - name: Reload udev rules for Bluetooth
+      ansible.builtin.command:
+        cmd: udevadm control --reload-rules
+      changed_when: true
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Trigger udev input devices for Bluetooth
+      ansible.builtin.command:
+        cmd: udevadm trigger --subsystem-match=input
+      changed_when: true
+      failed_when: false
+      when: not ansible_check_mode

@@ -1,0 +1,14 @@
+#!/bin/sh
+# Hide the adapter while a Bluetooth device is connected and show it again
+# when the device disconnects. Run by udev for Bluetooth input devices.
+if ! printf '%s\n' "$NAME" | grep -Eq '^"([0-9A-Fa-f]{2}[:-]){5}[0-9A-Fa-f]{2}"$'; then
+    exit 0
+fi
+case "$ACTION" in
+    add)
+        /usr/bin/bluetoothctl discoverable off >/dev/null 2>&1 || true
+        ;;
+    remove)
+        /usr/bin/bluetoothctl discoverable on >/dev/null 2>&1 || true
+        ;;
+esac

@@ -1,0 +1,17 @@
+[Unit]
+Description=RoomCurve Bluetooth A2DP receiver
+Wants=pipewire.socket pipewire-pulse.socket
+After=bluealsa.service pipewire.socket pipewire-pulse.socket roomcurve-server.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/bluealsa-aplay --pcm={{ roomcurve_bluetooth_alsa_pcm }} --profile-a2dp --volume=software --single-audio
+Restart=always
+RestartSec=3
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=default.target

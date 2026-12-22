@@ -1,0 +1,18 @@
+[Unit]
+Description=RoomCurve Spotify Connect receiver (librespot)
+Wants=pipewire.socket pipewire-pulse.socket
+After=pipewire.socket pipewire-pulse.socket roomcurve-server.service
+
+[Service]
+Type=simple
+EnvironmentFile={{ roomcurve_spotify_env_file }}
+ExecStart=/usr/bin/librespot
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=default.target

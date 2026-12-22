@@ -1,0 +1,152 @@
+---
+- name: Install the Raspotify repository prerequisites
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+# The package ships a system-wide raspotify.service. RoomCurve runs librespot
+# as a user service inside the roomcurve PipeWire session instead.
+- name: Stop the system-wide Raspotify service if present
+  ansible.builtin.command:
+    cmd: systemctl stop raspotify.service
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Mask the system-wide Raspotify service
+  ansible.builtin.file:
+    src: /dev/null
+    dest: /etc/systemd/system/raspotify.service
+    state: link
+    force: true
+
+- name: Fetch the Raspotify repository signing key
+  ansible.builtin.get_url:
+    url: "{{ roomcurve_spotify_key_url }}"
+    dest: "{{ roomcurve_spotify_keyring }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: roomcurve_spotify_key_file
+
+- name: Add the Raspotify apt repository
+  ansible.builtin.copy:
+    content: "{{ roomcurve_spotify_repo }}\n"
+    dest: "{{ roomcurve_spotify_sources_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: roomcurve_spotify_repo_file
+
+- name: Check whether librespot is already installed
+  ansible.builtin.stat:
+    path: /usr/bin/librespot
+  register: roomcurve_spotify_librespot
+
+- name: Refresh the apt cache for Raspotify
+  ansible.builtin.apt:
+    update_cache: true
+    cache_valid_time: 0
+  when: >-
+    roomcurve_spotify_key_file.changed
+    or roomcurve_spotify_repo_file.changed
+    or not roomcurve_spotify_librespot.stat.exists
+
+- name: Install the Raspotify package
+  ansible.builtin.apt:
+    name: raspotify
+    state: present
+
+- name: Clear systemd's cached unit state for the masked Raspotify service
+  ansible.builtin.command:
+    cmd: systemctl daemon-reload
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Create the RoomCurve receiver configuration directory
+  ansible.builtin.file:
+    path: /etc/roomcurve
+    state: directory
+    owner: root
+    group: "{{ roomcurve_user }}"
+    mode: "0750"
+
+- name: Create the Spotify cache directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_spotify_cache_dir }}"
+    state: directory
+    owner: "{{ roomcurve_user }}"
+    group: "{{ roomcurve_user }}"
+    mode: "0750"
+
+- name: Configure librespot for the RoomCurve PipeWire sink
+  ansible.builtin.template:
+    src: spotify.env.j2
+    dest: "{{ roomcurve_spotify_env_file }}"
+    owner: root
+    group: "{{ roomcurve_user }}"
+    mode: "0640"
+  notify: Restart RoomCurve Spotify receiver
+
+- name: Install the RoomCurve Spotify receiver user unit
+  ansible.builtin.template:
+    src: roomcurve-spotify.service.j2
+    dest: /etc/systemd/user/roomcurve-spotify.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload RoomCurve user manager
+    - Restart RoomCurve Spotify receiver
+
+- name: Reload RoomCurve user systemd units
+  ansible.builtin.command:
+    cmd: systemctl --user daemon-reload
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start the RoomCurve Spotify receiver
+  ansible.builtin.command:
+    cmd: systemctl --user enable --now roomcurve-spotify.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_spotify_enable_result
+  changed_when: "'Created symlink' in (roomcurve_spotify_enable_result.stdout ~ roomcurve_spotify_enable_result.stderr)"
+  when: not ansible_check_mode
+
+- name: Apply pending Spotify receiver changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Check the RoomCurve Spotify receiver
+  ansible.builtin.command:
+    cmd: systemctl --user is-active --quiet roomcurve-spotify.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_spotify_service_active
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Warn when the Spotify receiver is not ready yet
+  ansible.builtin.debug:
+    msg: >-
+      The Spotify receiver is enabled but not active yet. Start correction in
+      RoomCurve to create its sink, then check:
+      journalctl _SYSTEMD_USER_UNIT=roomcurve-spotify.service -f
+  when:
+    - not ansible_check_mode
+    - roomcurve_spotify_service_active.rc != 0

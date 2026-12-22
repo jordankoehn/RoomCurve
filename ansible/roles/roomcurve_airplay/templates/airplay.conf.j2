@@ -1,0 +1,14 @@
+// Managed by Ansible.
+general = {
+  name = {{ roomcurve_airplay_name | to_json }};
+  output_backend = "pa";
+};
+
+pa = {
+  sink = {{ roomcurve_airplay_sink | to_json }};
+  application_name = "RoomCurve AirPlay";
+};
+
+sessioncontrol = {
+  session_timeout = 20;
+};

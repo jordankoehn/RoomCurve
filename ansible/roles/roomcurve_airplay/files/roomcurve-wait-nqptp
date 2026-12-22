@@ -1,0 +1,9 @@
+#!/bin/sh
+# Wait briefly for NQPTP's shared-memory interface before starting AirPlay.
+i=0
+while [ "$i" -lt 30 ]; do
+    [ -e /dev/shm/nqptp ] && exit 0
+    i=$((i + 1))
+    sleep 1
+done
+exit 1

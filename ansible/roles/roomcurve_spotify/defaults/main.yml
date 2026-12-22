@@ -1,0 +1,15 @@
+---
+roomcurve_user: roomcurve
+roomcurve_home: /home/roomcurve
+roomcurve_receiver_name: RoomCurve
+roomcurve_spotify_name: "{{ roomcurve_receiver_name }}"
+roomcurve_spotify_sink: roomcurve
+
+roomcurve_spotify_key_url: https://dtcooper.github.io/raspotify/key.asc
+roomcurve_spotify_keyring: /usr/share/keyrings/raspotify_key.asc
+roomcurve_spotify_sources_file: /etc/apt/sources.list.d/raspotify.list
+roomcurve_spotify_repo: >-
+  deb [signed-by=/usr/share/keyrings/raspotify_key.asc] https://dtcooper.github.io/raspotify raspotify main
+
+roomcurve_spotify_cache_dir: /var/lib/roomcurve/spotify
+roomcurve_spotify_env_file: /etc/roomcurve/spotify.env

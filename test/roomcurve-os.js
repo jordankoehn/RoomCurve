@@ -10,6 +10,16 @@ const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
 
 const site = read('ansible', 'site.yml');
 const spdifPlay = read('ansible', 'spdif.yml');
+const receiversPlay = read('ansible', 'receivers.yml');
+const bluetoothTasks = read('ansible', 'roles', 'roomcurve_bluetooth', 'tasks', 'main.yml');
+const bluetoothUnit = read('ansible', 'roles', 'roomcurve_bluetooth', 'templates', 'roomcurve-bluetooth.service.j2');
+const bluetoothAlsa = read('ansible', 'roles', 'roomcurve_bluetooth', 'templates', 'roomcurve-pulse.conf.j2');
+const airplayTasks = read('ansible', 'roles', 'roomcurve_airplay', 'tasks', 'main.yml');
+const airplayConfig = read('ansible', 'roles', 'roomcurve_airplay', 'templates', 'airplay.conf.j2');
+const airplayUnit = read('ansible', 'roles', 'roomcurve_airplay', 'templates', 'roomcurve-airplay.service.j2');
+const spotifyTasks = read('ansible', 'roles', 'roomcurve_spotify', 'tasks', 'main.yml');
+const spotifyUnit = read('ansible', 'roles', 'roomcurve_spotify', 'templates', 'roomcurve-spotify.service.j2');
+const spotifyEnv = read('ansible', 'roles', 'roomcurve_spotify', 'templates', 'spotify.env.j2');
 const serverUnit = read('ansible', 'roles', 'roomcurve_server', 'templates', 'roomcurve-server.service.j2');
 const envFile = read('ansible', 'roles', 'roomcurve_server', 'templates', 'server.env.j2');
 const audioTasks = read('ansible', 'roles', 'roomcurve_audio', 'tasks', 'main.yml');
@@ -24,6 +34,32 @@ for (const role of ['roomcurve_base', 'roomcurve_audio', 'roomcurve_camilladsp',
 }
 assert.match(spdifPlay, /- roomcurve_spdif/, 'optional S/PDIF playbook uses the optional role');
 assert.doesNotMatch(site, /roomcurve_spdif/, 'site.yml does not enable the CM6202 bridge by default');
+
+for (const [role, tag] of [['roomcurve_bluetooth', 'bluetooth'], ['roomcurve_airplay', 'airplay'], ['roomcurve_spotify', 'spotify']]) {
+  assert.match(receiversPlay, new RegExp(`role: ${role}[\\s\\S]{0,80}tags: \\[${tag}\\]`), `receivers.yml includes ${role} under tag ${tag}`);
+}
+assert.doesNotMatch(site, /roomcurve_(bluetooth|airplay|spotify)/, 'site.yml does not enable receivers by default');
+assert.match(bluetoothTasks, /bluealsa-aplay|roomcurve-bluetooth\.service/);
+assert.match(bluetoothUnit, /bluealsa-aplay --pcm=\{\{ roomcurve_bluetooth_alsa_pcm \}\}/);
+assert.match(bluetoothUnit, /WantedBy=default\.target/);
+assert.match(bluetoothAlsa, /type pulse/);
+assert.match(bluetoothAlsa, /device "\{\{ roomcurve_bluetooth_sink \}\}"/);
+assert.match(airplayTasks, /--with-airplay-2 --with-apple-alac/);
+assert.match(airplayTasks, /--with-pa/);
+assert.match(airplayTasks, /shairport-sync -V/);
+assert.match(airplayConfig, /output_backend = "pa"/);
+assert.match(airplayConfig, /sink = \{\{ roomcurve_airplay_sink \| to_json \}\}/);
+assert.match(airplayUnit, /shairport-sync -c/);
+assert.match(spotifyTasks, /raspotify/);
+assert.match(spotifyTasks, /dest: \/etc\/systemd\/system\/raspotify\.service/);
+assert.match(spotifyUnit, /ExecStart=\/usr\/bin\/librespot/);
+assert.match(spotifyUnit, /EnvironmentFile=/);
+assert.match(spotifyEnv, /LIBRESPOT_BACKEND=pulseaudio/);
+assert.match(spotifyEnv, /LIBRESPOT_DEVICE=\{\{ roomcurve_spotify_sink \}\}/);
+assert.match(spotifyEnv, /PULSE_SINK=\{\{ roomcurve_spotify_sink \}\}/);
+for (const [name, txt] of [['bluetooth', bluetoothTasks], ['airplay', airplayTasks], ['spotify', spotifyTasks]]) {
+  assert.doesNotMatch(txt, /CamillaDSP|SetConfigFilePath/, `${name} role does not drive CamillaDSP directly`);
+}
 
 assert.match(serverUnit, /ExecStart=\{\{ roomcurve_node_bin \}\} \{\{ roomcurve_install_dir \}\}\/server\/headless\.js/);
 assert.match(serverUnit, /Environment=ROOMCURVE_DATA_DIR=\{\{ roomcurve_data_dir \}\}/);

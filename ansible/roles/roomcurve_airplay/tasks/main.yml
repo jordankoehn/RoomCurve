@@ -1,0 +1,207 @@
+---
+- name: Install the AirPlay 2 build dependencies
+  ansible.builtin.apt:
+    name: "{{ roomcurve_airplay_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the AirPlay build directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ roomcurve_airplay_cache_dir }}"
+    - "{{ roomcurve_airplay_build_marker_dir }}"
+
+- name: Fetch the pinned ALAC decoder source
+  ansible.builtin.git:
+    repo: https://github.com/mikebrady/alac.git
+    dest: "{{ roomcurve_airplay_cache_dir }}/alac-{{ roomcurve_airplay_alac_ref }}"
+    version: "{{ roomcurve_airplay_alac_ref }}"
+    force: true
+
+- name: Build and install the Apple ALAC decoder
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      autoreconf -fi
+      ./configure --prefix=/usr/local
+      make -j{{ roomcurve_airplay_build_jobs }}
+      make install
+      ldconfig
+      touch "{{ roomcurve_airplay_build_marker_dir }}/alac-{{ roomcurve_airplay_alac_ref }}"
+    chdir: "{{ roomcurve_airplay_cache_dir }}/alac-{{ roomcurve_airplay_alac_ref }}"
+    creates: "{{ roomcurve_airplay_build_marker_dir }}/alac-{{ roomcurve_airplay_alac_ref }}"
+
+- name: Fetch the pinned NQPTP source
+  ansible.builtin.git:
+    repo: https://github.com/mikebrady/nqptp.git
+    dest: "{{ roomcurve_airplay_cache_dir }}/nqptp-{{ roomcurve_airplay_nqptp_version }}"
+    version: "{{ roomcurve_airplay_nqptp_version }}"
+    depth: 1
+    force: true
+
+- name: Build and install NQPTP
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      autoreconf -fi
+      ./configure --with-systemd-startup
+      make -j{{ roomcurve_airplay_build_jobs }}
+      make install
+      touch "{{ roomcurve_airplay_build_marker_dir }}/nqptp-{{ roomcurve_airplay_nqptp_version }}"
+    chdir: "{{ roomcurve_airplay_cache_dir }}/nqptp-{{ roomcurve_airplay_nqptp_version }}"
+    creates: "{{ roomcurve_airplay_build_marker_dir }}/nqptp-{{ roomcurve_airplay_nqptp_version }}"
+  notify:
+    - Reload systemd for NQPTP
+    - Restart NQPTP
+
+- name: Fetch the pinned Shairport Sync source
+  ansible.builtin.git:
+    repo: https://github.com/mikebrady/shairport-sync.git
+    dest: >-
+      {{ roomcurve_airplay_cache_dir }}/shairport-sync-{{ roomcurve_airplay_shairport_version }}-alac-{{ roomcurve_airplay_alac_ref[:8] }}
+    version: "{{ roomcurve_airplay_shairport_version }}"
+    depth: 1
+    force: true
+
+- name: Build and install Shairport Sync with AirPlay 2 and PulseAudio output
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      autoreconf -fi
+      ./configure --sysconfdir=/etc --prefix=/usr/local \
+        --with-pa --with-soxr --with-avahi --with-ssl=openssl \
+        --with-airplay-2 --with-apple-alac
+      make -j{{ roomcurve_airplay_build_jobs }}
+      make install
+      touch "{{ roomcurve_airplay_build_marker_dir }}/shairport-sync-{{ roomcurve_airplay_shairport_version }}-alac-{{ roomcurve_airplay_alac_ref[:8] }}"
+    chdir: >-
+      {{ roomcurve_airplay_cache_dir }}/shairport-sync-{{ roomcurve_airplay_shairport_version }}-alac-{{ roomcurve_airplay_alac_ref[:8] }}
+    creates: >-
+      {{ roomcurve_airplay_build_marker_dir }}/shairport-sync-{{ roomcurve_airplay_shairport_version }}-alac-{{ roomcurve_airplay_alac_ref[:8] }}
+  notify: Restart RoomCurve AirPlay receiver
+
+- name: Read the built Shairport Sync feature list
+  ansible.builtin.command:
+    cmd: /usr/local/bin/shairport-sync -V
+  register: roomcurve_airplay_version_check
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Require AirPlay 2 and PulseAudio support
+  ansible.builtin.assert:
+    that:
+      - roomcurve_airplay_version_check.stdout is search('AirPlay2')
+      - roomcurve_airplay_version_check.stdout is search('\\bpa\\b')
+    fail_msg: >-
+      Shairport Sync was built without AirPlay 2 or PulseAudio support:
+      {{ roomcurve_airplay_version_check.stdout | default('no version output') }}
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Install the NQPTP wait helper
+  ansible.builtin.copy:
+    src: roomcurve-wait-nqptp
+    dest: /usr/local/bin/roomcurve-wait-nqptp
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart RoomCurve AirPlay receiver
+
+- name: Reload systemd after installing NQPTP
+  ansible.builtin.command:
+    cmd: systemctl daemon-reload
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start Avahi and NQPTP
+  ansible.builtin.systemd_service:
+    name: "{{ item }}"
+    enabled: true
+    state: started
+  loop:
+    - avahi-daemon.service
+    - nqptp.service
+  when: not ansible_check_mode
+
+- name: Create the RoomCurve receiver configuration directory
+  ansible.builtin.file:
+    path: /etc/roomcurve
+    state: directory
+    owner: root
+    group: "{{ roomcurve_user }}"
+    mode: "0750"
+
+- name: Configure Shairport Sync to output to the RoomCurve sink
+  ansible.builtin.template:
+    src: airplay.conf.j2
+    dest: "{{ roomcurve_airplay_config_file }}"
+    owner: root
+    group: "{{ roomcurve_user }}"
+    mode: "0640"
+  notify: Restart RoomCurve AirPlay receiver
+
+- name: Install the RoomCurve AirPlay receiver user unit
+  ansible.builtin.template:
+    src: roomcurve-airplay.service.j2
+    dest: /etc/systemd/user/roomcurve-airplay.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload RoomCurve user manager
+    - Restart RoomCurve AirPlay receiver
+
+- name: Reload RoomCurve user systemd units
+  ansible.builtin.command:
+    cmd: systemctl --user daemon-reload
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start the RoomCurve AirPlay receiver
+  ansible.builtin.command:
+    cmd: systemctl --user enable --now roomcurve-airplay.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_airplay_enable_result
+  changed_when: "'Created symlink' in (roomcurve_airplay_enable_result.stdout ~ roomcurve_airplay_enable_result.stderr)"
+  when: not ansible_check_mode
+
+- name: Apply pending AirPlay receiver changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Check the RoomCurve AirPlay receiver
+  ansible.builtin.command:
+    cmd: systemctl --user is-active --quiet roomcurve-airplay.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_airplay_service_active
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Warn when the AirPlay receiver is not ready yet
+  ansible.builtin.debug:
+    msg: >-
+      The AirPlay receiver is enabled but not active yet. Start correction in
+      RoomCurve to create its sink, then check:
+      journalctl _SYSTEMD_USER_UNIT=roomcurve-airplay.service -f
+  when:
+    - not ansible_check_mode
+    - roomcurve_airplay_service_active.rc != 0

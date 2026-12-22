@@ -1,0 +1,44 @@
+---
+roomcurve_user: roomcurve
+roomcurve_home: /home/roomcurve
+roomcurve_receiver_name: RoomCurve
+roomcurve_airplay_name: "{{ roomcurve_receiver_name }}"
+roomcurve_airplay_sink: roomcurve
+
+# Pinned sources used for the AirPlay 2 build. Shairport Sync is built from
+# source because the Debian package is the classic AirPlay build.
+roomcurve_airplay_shairport_version: "4.3.2"
+roomcurve_airplay_nqptp_version: "1.2.4"
+roomcurve_airplay_alac_ref: "5d8c5db0dfcadd5872f28e665cf4f4303447352a"
+
+roomcurve_airplay_cache_dir: /var/cache/roomcurve/airplay
+roomcurve_airplay_build_marker_dir: /var/lib/roomcurve-build
+roomcurve_airplay_config_file: /etc/roomcurve/airplay.conf
+roomcurve_airplay_build_jobs: "{{ [ansible_facts['processor_vcpus'] | default(2) | int, 4] | min }}"
+
+roomcurve_airplay_packages:
+  - avahi-daemon
+  - autoconf
+  - automake
+  - build-essential
+  - git
+  - libasound2-dev
+  - libavahi-client-dev
+  - libavahi-common-dev
+  - libavcodec-dev
+  - libavformat-dev
+  - libavutil-dev
+  - libcap2-bin
+  - libconfig-dev
+  - libgcrypt20-dev
+  - libplist-dev
+  - libpopt-dev
+  - libpulse-dev
+  - libsodium-dev
+  - libsoxr-dev
+  - libssl-dev
+  - libswresample-dev
+  - libtool
+  - pkg-config
+  - uuid-dev
+  - xxd

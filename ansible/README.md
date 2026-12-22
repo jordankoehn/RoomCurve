@@ -47,6 +47,10 @@ uses `become: true`; configure sudo or `ansible_become_password` as usual.
 | `roomcurve_camilladsp` | Pinned CamillaDSP 4 PulseAudio binary in `/usr/local/bin/camilladsp`, checksum-verified |
 | `roomcurve_server` | RoomCurve runtime in `/opt/roomcurve`, data in `/var/lib/roomcurve`, systemd user unit, URL helper |
 
+Optional add-ons live in separate playbooks: `spdif.yml` for the CM6202
+Toslink input bridge and `receivers.yml` for Bluetooth, AirPlay 2 and Spotify
+Connect.
+
 RoomCurve's data directory (`/var/lib/roomcurve`) contains configuration,
 measurements, logs, generated CamillaDSP files and `server.json`. Re-running
 the playbook never overwrites this data.
@@ -80,8 +84,8 @@ change `roomcurve_camilladsp_version`, update the checksum map for `amd64` and
 
 From the repository root, `npm run test:os` (or `node test/roomcurve-os.js`)
 checks the provisioning files and the watcher's FFmpeg command construction.
-`ansible-lint ansible/site.yml ansible/spdif.yml` and `--syntax-check` are also
-useful before opening a change.
+`ansible-lint ansible/site.yml ansible/spdif.yml ansible/receivers.yml` and
+`--syntax-check` are also useful before opening a change.
 
 ## Getting the browser URL
 
@@ -122,6 +126,80 @@ To migrate an existing manual RoomCurve Server installation, stop its old
 service, copy the contents of its data directory (usually
 `~/.config/RoomCurve`) into `/var/lib/roomcurve`, fix ownership to
 `roomcurve:roomcurve`, then run `site.yml`.
+
+## Optional: Bluetooth, AirPlay 2 and Spotify Connect receivers
+
+`ansible/receivers.yml` adds network audio receivers that publish into the
+RoomCurve PipeWire/Pulse sink. RoomCurve and CamillaDSP then apply room
+correction and send audio to the selected output. Run `site.yml` first, and
+start the correction in the RoomCurve web UI so the `roomcurve` sink exists.
+
+```bash
+# Install all three receivers
+ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml
+
+# Or choose one/more with tags
+ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --tags bluetooth
+ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --tags airplay
+ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --tags spotify
+```
+
+Set the advertised name in `group_vars/all.yml` (shared default, with optional
+per-service overrides):
+
+```yaml
+roomcurve_receiver_name: "Living Room"
+roomcurve_bluetooth_adapter: "hci0"
+# roomcurve_airplay_name: "Living Room"
+# roomcurve_spotify_name: "Living Room"
+# roomcurve_bluetooth_name: "Living Room"
+```
+
+What each role installs:
+
+- **Bluetooth receiver (`--tags bluetooth`)** — BlueZ, BlueALSA and a
+  `roomcurve-bluetooth` systemd user service running `bluealsa-aplay` as an
+  A2DP sink. The BlueALSA daemon is configured as an A2DP sink only. A pairing
+  agent accepts Just Works pairing; discoverability is turned off while a
+  device is connected and back on when it disconnects. A USB Bluetooth dongle
+  is strongly recommended, especially on Raspberry Pi. The default adapter is
+  `hci0`; if no adapter is present yet, provisioning warns and leaves the
+  pairing agent enabled but stopped until the next run.
+- **AirPlay 2 receiver (`--tags airplay`)** — Builds Shairport Sync 4.3.2 with
+  AirPlay 2 and PulseAudio support, NQPTP 1.2.4 and the Apple ALAC decoder from
+  pinned sources, then runs Shairport Sync as the `roomcurve-airplay` user
+  service with output routed to the `roomcurve` sink. NQPTP runs as a system
+  service. The Debian `shairport-sync` package is classic AirPlay only, which
+  is why this role builds the AirPlay 2 version. Build tools stay installed on
+  the target; the first run takes a few minutes on a Raspberry Pi.
+- **Spotify Connect receiver (`--tags spotify`)** — Adds the official
+  Raspotify apt repository and installs its `raspotify`/librespot package. The
+  package's system-wide service is masked, and librespot runs as the
+  `roomcurve-spotify` user service with the PulseAudio backend targeting the
+  `roomcurve` sink (`LIBRESPOT_DEVICE` and `PULSE_SINK`). Spotify Premium is
+  required by librespot. The
+  displayed name is `roomcurve_spotify_name` (defaults to
+  `roomcurve_receiver_name`). Settings live in `/etc/roomcurve/spotify.env`.
+
+All three receivers expose their service on the home network, so keep the
+server off the public internet. Bluetooth pairing is open (no PIN), which is
+convenient on a trusted home network but not suitable for shared networks.
+
+Useful checks on the target:
+
+```bash
+UID_ROOMCURVE="$(id -u roomcurve)"
+for svc in roomcurve-bluetooth roomcurve-airplay roomcurve-spotify; do
+  sudo -u roomcurve env XDG_RUNTIME_DIR="/run/user/$UID_ROOMCURVE" \
+    systemctl --user status "$svc" --no-pager
+done
+sudo journalctl _SYSTEMD_USER_UNIT=roomcurve-airplay.service -f
+sudo journalctl _SYSTEMD_UNIT=nqptp.service -f
+sudo journalctl _SYSTEMD_UNIT=bluealsa.service -f
+```
+
+If a receiver starts before RoomCurve has created its sink, start correction
+in the web UI; the services reconnect or restart automatically.
 
 ## Optional: CM6202 S/PDIF/Toslink input bridge
 
@@ -211,9 +289,24 @@ would require an AC-3 encoder after RoomCurve and is not part of this bridge.
 - **CM6202 capture is busy:** the watcher needs the capture node hidden from
   PipeWire. Check `pactl list short sources` and update
   `roomcurve_spdif_source_match`, then rerun `spdif.yml`.
-- **No sink when the watcher starts:** the sink is created when correction
-  starts in RoomCurve. Start correction; the watcher will connect on its next
-  retry.
+- **No sink when the watcher or receiver starts:** the sink is created when
+  correction starts in RoomCurve. Start correction; the services will connect
+  on the next retry or restart.
+- **Bluetooth receiver is not active:** check that the adapter exists under
+  `/sys/class/bluetooth/` (default `hci0`), that `bluetooth.service` is active,
+  and that the adapter is not blocked with `rfkill list`. On Raspberry Pi
+  boards the internal Bluetooth chipset is often unreliable for audio; use a
+  USB dongle.
+- **AirPlay build fails:** the target needs network access to GitHub, the
+  build packages listed in the role, and enough CPU/RAM. Check the failed
+  `Build and install` task output, then rerun `receivers.yml --tags airplay`.
+  Verify the result with `/usr/local/bin/shairport-sync -V`; it should include
+  `AirPlay2` and `pa`.
+- **Spotify receiver is not active:** verify network access to the Raspotify
+  apt repository and Spotify, and check
+  `journalctl _SYSTEMD_USER_UNIT=roomcurve-spotify.service -f`. The package's
+  system service is intentionally masked; only the RoomCurve user service
+  should run.
 - **No sound after updating the app:** check `journalctl` for the user unit
   and `/var/lib/roomcurve/registro/`; rerun the playbook to restore managed
   files.

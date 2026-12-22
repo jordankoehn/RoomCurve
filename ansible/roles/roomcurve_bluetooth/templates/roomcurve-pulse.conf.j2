@@ -1,0 +1,10 @@
+# Managed by Ansible.
+# Let ALSA-only receivers (bluealsa-aplay) send PCM to RoomCurve's virtual sink.
+pcm.{{ roomcurve_bluetooth_alsa_pcm }} {
+    type pulse
+    device "{{ roomcurve_bluetooth_sink }}"
+    hint {
+        show on
+        description "RoomCurve virtual sink"
+    }
+}

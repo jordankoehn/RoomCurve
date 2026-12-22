@@ -1,0 +1,18 @@
+[Unit]
+Description=RoomCurve AirPlay 2 receiver (Shairport Sync)
+Wants=pipewire.socket pipewire-pulse.socket
+After=pipewire.socket pipewire-pulse.socket roomcurve-server.service
+
+[Service]
+Type=simple
+ExecStartPre=/usr/local/bin/roomcurve-wait-nqptp
+ExecStart=/usr/local/bin/shairport-sync -c {{ roomcurve_airplay_config_file }}
+Restart=always
+RestartSec=3
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=default.target

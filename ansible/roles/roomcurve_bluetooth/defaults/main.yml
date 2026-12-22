@@ -1,0 +1,18 @@
+---
+roomcurve_user: roomcurve
+roomcurve_home: /home/roomcurve
+roomcurve_receiver_name: RoomCurve
+roomcurve_bluetooth_name: "{{ roomcurve_receiver_name }}"
+
+# The first HCI adapter is used for the pairing agent. A dedicated USB
+# Bluetooth dongle is strongly recommended, especially on Raspberry Pi.
+roomcurve_bluetooth_adapter: hci0
+roomcurve_bluetooth_sink: roomcurve
+roomcurve_bluetooth_alsa_pcm: roomcurve_bluetooth
+
+roomcurve_bluetooth_packages:
+  - alsa-utils
+  - bluez
+  - bluez-tools
+  - bluez-alsa-utils
+  - libasound2-plugins
