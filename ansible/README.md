@@ -97,7 +97,7 @@ change `roomcurve_camilladsp_version`, update the checksum map for `amd64` and
 `aarch64`.
 
 From the repository root, `npm run test:os` (or `node test/roomcurve-os.js`)
-checks the provisioning files and the watcher's FFmpeg command construction.
+exercises the S/PDIF watcher's mode detection and FFmpeg command construction.
 `ansible-lint ansible/site.yml ansible/spdif.yml ansible/receivers.yml` and
 `--syntax-check` are also useful before opening a change. With `uvx`:
 
