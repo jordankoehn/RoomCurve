@@ -18,6 +18,9 @@ roomcurve_server_key: ""
 # Spotify Connect. This name is advertised to phones and computers.
 roomcurve_receiver_name: "RoomCurve"
 roomcurve_bluetooth_adapter: "hci0"
+# Prefer a USB Bluetooth dongle when present; set false to enable DietPi's
+# onboard controller even with a USB dongle attached.
+roomcurve_bluetooth_prefer_usb: true
 # Per-service overrides are available, e.g.:
 # roomcurve_airplay_name: "Living Room"
 # roomcurve_spotify_name: "Living Room"

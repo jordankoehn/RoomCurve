@@ -5,9 +5,7 @@ Requires=bluetooth.service
 After=bluetooth.service
 
 [Service]
-ExecStartPre=/usr/bin/bluetoothctl discoverable on
-ExecStartPre=/usr/bin/hciconfig %I piscan
-ExecStartPre=/usr/bin/hciconfig %I sspmode 1
+ExecStartPre=/usr/local/bin/roomcurve-bluetooth-prepare %I
 ExecStart=/usr/bin/bt-agent --capability=NoInputNoOutput
 RestartSec=5
 Restart=always

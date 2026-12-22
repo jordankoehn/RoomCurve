@@ -1,0 +1,36 @@
+#!/bin/sh
+# Prepare the configured Bluetooth adapter for pairing and audio.
+# On Orange Pi Zero 2W and similar UNISOC/Spreadtrum boards, the HCI rfkill
+# switch is registered after the sprdbt_tty module loads, so it can remain
+# soft-blocked even after the board's Bluetooth service starts.
+ADAPTER="${1:-hci0}"
+
+i=0
+while [ "$i" -lt 20 ]; do
+    [ -e "/sys/class/bluetooth/$ADAPTER" ] && break
+    i=$((i + 1))
+    sleep 1
+done
+if [ ! -e "/sys/class/bluetooth/$ADAPTER" ]; then
+    exit 1
+fi
+
+for r in /sys/class/rfkill/rfkill*; do
+    [ -r "$r/type" ] || continue
+    [ "$(cat "$r/type" 2>/dev/null)" = "bluetooth" ] || continue
+    echo 0 > "$r/soft" 2>/dev/null || true
+done
+
+i=0
+while [ "$i" -lt 20 ]; do
+    /usr/bin/bluetoothctl power on >/dev/null 2>&1 && break
+    i=$((i + 1))
+    sleep 1
+done
+
+/usr/bin/bluetoothctl pairable on >/dev/null 2>&1 || true
+/usr/bin/bluetoothctl discoverable on >/dev/null 2>&1 || true
+/usr/bin/hciconfig "$ADAPTER" piscan >/dev/null 2>&1 || true
+/usr/bin/hciconfig "$ADAPTER" sspmode 1 >/dev/null 2>&1 || true
+
+/usr/bin/bluetoothctl show 2>/dev/null | grep -q 'Powered: yes'

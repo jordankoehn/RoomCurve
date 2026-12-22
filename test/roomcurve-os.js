@@ -14,6 +14,7 @@ const receiversPlay = read('ansible', 'receivers.yml');
 const bluetoothTasks = read('ansible', 'roles', 'roomcurve_bluetooth', 'tasks', 'main.yml');
 const bluetoothUnit = read('ansible', 'roles', 'roomcurve_bluetooth', 'templates', 'roomcurve-bluetooth.service.j2');
 const bluetoothAlsa = read('ansible', 'roles', 'roomcurve_bluetooth', 'templates', 'roomcurve-pulse.conf.j2');
+const bluetoothPrepare = read('ansible', 'roles', 'roomcurve_bluetooth', 'files', 'roomcurve-bluetooth-prepare');
 const airplayTasks = read('ansible', 'roles', 'roomcurve_airplay', 'tasks', 'main.yml');
 const airplayConfig = read('ansible', 'roles', 'roomcurve_airplay', 'templates', 'airplay.conf.j2');
 const airplayUnit = read('ansible', 'roles', 'roomcurve_airplay', 'templates', 'roomcurve-airplay.service.j2');
@@ -22,6 +23,9 @@ const spotifyUnit = read('ansible', 'roles', 'roomcurve_spotify', 'templates', '
 const spotifyEnv = read('ansible', 'roles', 'roomcurve_spotify', 'templates', 'spotify.env.j2');
 const serverUnit = read('ansible', 'roles', 'roomcurve_server', 'templates', 'roomcurve-server.service.j2');
 const envFile = read('ansible', 'roles', 'roomcurve_server', 'templates', 'server.env.j2');
+const baseTasks = read('ansible', 'roles', 'roomcurve_base', 'tasks', 'main.yml');
+const userManagerUnit = read('ansible', 'roles', 'roomcurve_base', 'templates', 'roomcurve-user-manager.service.j2');
+const userManagerDropin = read('ansible', 'roles', 'roomcurve_base', 'templates', 'user@.service.conf.j2');
 const audioTasks = read('ansible', 'roles', 'roomcurve_audio', 'tasks', 'main.yml');
 const camillaTasks = read('ansible', 'roles', 'roomcurve_camilladsp', 'tasks', 'main.yml');
 const spdifUnit = read('ansible', 'roles', 'roomcurve_spdif', 'templates', 'roomcurve-spdif-watcher.service.j2');
@@ -44,6 +48,13 @@ assert.match(bluetoothUnit, /bluealsa-aplay --pcm=\{\{ roomcurve_bluetooth_alsa_
 assert.match(bluetoothUnit, /WantedBy=default\.target/);
 assert.match(bluetoothAlsa, /type pulse/);
 assert.match(bluetoothAlsa, /device "\{\{ roomcurve_bluetooth_sink \}\}"/);
+assert.match(bluetoothTasks, /dietpi-set_hardware bluetooth enable/);
+assert.match(bluetoothTasks, /roomcurve_bluetooth_usb_probe/);
+assert.match(bluetoothTasks, /roomcurve_bluetooth_prefer_usb/);
+assert.match(bluetoothTasks, /sprd-bluetooth\.service/);
+assert.match(bluetoothPrepare, /\/sys\/class\/rfkill/);
+assert.match(bluetoothPrepare, /bluetoothctl power on/);
+assert.match(bluetoothPrepare, /bluetoothctl discoverable on/);
 assert.match(airplayTasks, /--with-airplay-2 --with-apple-alac/);
 assert.match(airplayTasks, /--with-pa/);
 assert.match(airplayTasks, /shairport-sync -V/);
@@ -61,6 +72,11 @@ for (const [name, txt] of [['bluetooth', bluetoothTasks], ['airplay', airplayTas
   assert.doesNotMatch(txt, /CamillaDSP|SetConfigFilePath/, `${name} role does not drive CamillaDSP directly`);
 }
 
+assert.match(baseTasks, /loginctl enable-linger/);
+assert.match(baseTasks, /roomcurve-user-manager\.service/);
+assert.match(userManagerUnit, /Requires=user-runtime-dir@\{\{ roomcurve_uid \}\}\.service user@\{\{ roomcurve_uid \}\}\.service/);
+assert.match(userManagerDropin, /PAMName=/);
+assert.match(userManagerDropin, /XDG_RUNTIME_DIR=\/run\/user\/\{\{ roomcurve_uid \}\}/);
 assert.match(serverUnit, /ExecStart=\{\{ roomcurve_node_bin \}\} \{\{ roomcurve_install_dir \}\}\/server\/headless\.js/);
 assert.match(serverUnit, /Environment=ROOMCURVE_DATA_DIR=\{\{ roomcurve_data_dir \}\}/);
 assert.match(serverUnit, /EnvironmentFile=-/);

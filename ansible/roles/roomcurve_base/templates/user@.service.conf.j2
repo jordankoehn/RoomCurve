@@ -1,0 +1,8 @@
+# Managed by Ansible.
+# Some headless derivatives (for example DietPi) mask systemd-logind and omit
+# libpam-systemd. Start this user manager without PAM and set its runtime
+# environment explicitly instead of relying on logind/PAM.
+[Service]
+PAMName=
+Environment=XDG_RUNTIME_DIR=/run/user/{{ roomcurve_uid }}
+Environment=HOME={{ roomcurve_home }}

@@ -3,3 +3,4 @@
 # raspberrypi ansible_host=192.168.1.50 ansible_user=admin
 # orangepi ansible_host=192.168.1.60 ansible_user=admin
 # minipc ansible_host=192.168.1.70 ansible_user=admin
+# dietpi ansible_host=DietPi.lan ansible_user=root

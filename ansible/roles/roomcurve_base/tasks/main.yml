@@ -89,16 +89,81 @@
     roomcurve_uid: >-
       {{ ((ansible_facts['getent_passwd'] | default({})).get(roomcurve_user) or ['', '1000'])[1] }}
 
+- name: Check whether systemd linger is already enabled
+  ansible.builtin.stat:
+    path: "/var/lib/systemd/linger/{{ roomcurve_user }}"
+  register: roomcurve_base_linger_file
+
 - name: Enable systemd linger for the RoomCurve user
   ansible.builtin.command:
     cmd: "loginctl enable-linger {{ roomcurve_user }}"
-    creates: "/var/lib/systemd/linger/{{ roomcurve_user }}"
+  register: roomcurve_base_linger_result
+  changed_when: (roomcurve_base_linger_result.rc | default(1)) == 0
+  failed_when: false
+  when:
+    - not ansible_check_mode
+    - not roomcurve_base_linger_file.stat.exists
+
+- name: Remember whether logind linger is available
+  ansible.builtin.set_fact:
+    roomcurve_base_use_linger: >-
+      {{ roomcurve_base_linger_file.stat.exists
+         or ((roomcurve_base_linger_result.rc | default(1)) == 0) }}
+
+# DietPi masks systemd-logind and does not ship libpam-systemd, so loginctl
+# linger cannot work there. Start user@<uid> from a normal system unit at boot
+# instead, with a per-UID drop-in that clears PAMName.
+- name: Create the user manager drop-in directory
+  ansible.builtin.file:
+    path: "/etc/systemd/system/user@{{ roomcurve_uid }}.service.d"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  when: not (roomcurve_base_use_linger | bool)
+
+- name: Install the user manager drop-in for systems without logind
+  ansible.builtin.template:
+    src: user@.service.conf.j2
+    dest: "/etc/systemd/system/user@{{ roomcurve_uid }}.service.d/roomcurve.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  when: not (roomcurve_base_use_linger | bool)
+
+- name: Install the boot unit that starts the RoomCurve user manager
+  ansible.builtin.template:
+    src: roomcurve-user-manager.service.j2
+    dest: /etc/systemd/system/roomcurve-user-manager.service
+    owner: root
+    group: root
+    mode: "0644"
+  when: not (roomcurve_base_use_linger | bool)
+
+- name: Reload systemd for the fallback user manager unit
+  ansible.builtin.command:
+    cmd: systemctl daemon-reload
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - not (roomcurve_base_use_linger | bool)
+
+- name: Enable the fallback user manager at boot
+  ansible.builtin.systemd_service:
+    name: roomcurve-user-manager.service
+    enabled: true
+    state: started
+  when:
+    - not ansible_check_mode
+    - not (roomcurve_base_use_linger | bool)
 
 - name: Start the RoomCurve systemd user manager
   ansible.builtin.systemd_service:
     name: "user@{{ roomcurve_uid }}.service"
     state: started
-  when: not ansible_check_mode
+  when:
+    - not ansible_check_mode
+    - roomcurve_base_use_linger | bool
 
 - name: Restart the user manager after a user or group change
   ansible.builtin.systemd_service:

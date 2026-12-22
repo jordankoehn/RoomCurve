@@ -6,7 +6,11 @@ roomcurve_bluetooth_name: "{{ roomcurve_receiver_name }}"
 
 # The first HCI adapter is used for the pairing agent. A dedicated USB
 # Bluetooth dongle is strongly recommended, especially on Raspberry Pi.
+# When a USB Bluetooth controller is present, the role leaves DietPi's onboard
+# controller disabled instead of enabling both. Set this to false to force the
+# onboard controller on.
 roomcurve_bluetooth_adapter: hci0
+roomcurve_bluetooth_prefer_usb: true
 roomcurve_bluetooth_sink: roomcurve
 roomcurve_bluetooth_alsa_pcm: roomcurve_bluetooth
 

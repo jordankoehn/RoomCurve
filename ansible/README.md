@@ -33,16 +33,17 @@ ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --check --diff
 ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml
 ```
 
-Using `uvx` instead of installing Ansible globally:
+Using `uvx` instead of installing Ansible globally (pin ansible-core 2.19 or
+newer so `uv` does not select an older release for an older Python):
 
 ```bash
-uvx --from ansible-core ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --syntax-check
-uvx --from ansible-core ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --check --diff
-uvx --from ansible-core ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml
+uvx --from 'ansible-core>=2.19' ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --syntax-check
+uvx --from 'ansible-core>=2.19' ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml --check --diff
+uvx --from 'ansible-core>=2.19' ansible-playbook -i ansible/inventory/hosts.ini ansible/site.yml
 ```
 
 In the other playbook examples below, replace `ansible-playbook` with
-`uvx --from ansible-core ansible-playbook` when using `uvx`.
+`uvx --from 'ansible-core>=2.19' ansible-playbook` when using `uvx`.
 
 `--check` is most useful after a first successful run. On a brand-new target
 the check cannot see files or users that the real run would create.
@@ -102,7 +103,7 @@ checks the provisioning files and the watcher's FFmpeg command construction.
 
 ```bash
 uvx --from ansible-lint ansible-lint ansible/site.yml ansible/spdif.yml ansible/receivers.yml
-uvx --from ansible-core ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --syntax-check
+uvx --from 'ansible-core>=2.19' ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --syntax-check
 ```
 
 ## Getting the browser URL
@@ -179,10 +180,19 @@ What each role installs:
   `roomcurve-bluetooth` systemd user service running `bluealsa-aplay` as an
   A2DP sink. The BlueALSA daemon is configured as an A2DP sink only. A pairing
   agent accepts Just Works pairing; discoverability is turned off while a
-  device is connected and back on when it disconnects. A USB Bluetooth dongle
-  is strongly recommended, especially on Raspberry Pi. The default adapter is
-  `hci0`; if no adapter is present yet, provisioning warns and leaves the
-  pairing agent enabled but stopped until the next run.
+  device is connected and back on when it disconnects. On DietPi boards with
+  onboard UNISOC/Spreadtrum Bluetooth (Orange Pi Zero 2W, Zero 3 and similar),
+  the role runs DietPi's hardware setup to enable Bluetooth, installs
+  `sprd-bluetooth`, loads `sprdbt_tty`, and unblocks the HCI rfkill switch. A
+  USB Bluetooth dongle is still strongly recommended on Raspberry Pi boards.
+  If a USB Bluetooth controller is already attached, the role leaves DietPi's
+  onboard controller disabled and uses the USB controller instead. Set
+  `roomcurve_bluetooth_prefer_usb: false` to force the onboard controller on
+  even when a USB dongle is present. The default adapter is `hci0`; set
+  `roomcurve_bluetooth_adapter` if the desired controller enumerates under a
+  different name. If no adapter is present yet, provisioning warns and leaves
+  the pairing agent enabled but stopped until the next run. The pairing agent
+  also unblocks and powers on the adapter at boot.
 - **AirPlay 2 receiver (`--tags airplay`)** — Builds Shairport Sync 4.3.2 with
   AirPlay 2 and PulseAudio support, NQPTP 1.2.4 and the Apple ALAC decoder from
   pinned sources, then runs Shairport Sync as the `roomcurve-airplay` user
@@ -310,11 +320,29 @@ would require an AC-3 encoder after RoomCurve and is not part of this bridge.
 - **No sink when the watcher or receiver starts:** the sink is created when
   correction starts in RoomCurve. Start correction; the services will connect
   on the next retry or restart.
+- **`loginctl enable-linger` fails on DietPi:** DietPi masks
+  `systemd-logind` and does not install `libpam-systemd`. The base role detects
+  the failed linger call and falls back to a normal system unit,
+  `roomcurve-user-manager.service`, plus a per-UID `user@<uid>.service`
+  drop-in that starts the user manager without PAM at boot. Check with
+  `systemctl is-active roomcurve-user-manager.service user@<uid>.service`.
+- **Warnings about `sftp`/`scp` transfer mechanisms on DietPi or Dropbear:**
+  Dropbear is supported by Ansible; the warning means the target has no SFTP
+  server or `scp` binary, so Ansible falls back to piping files over SSH.
+  Install `openssh-sftp-server` on the target (this does not replace Dropbear),
+  or skip the fallback warnings with:
+  ```ini
+  [roomcurve_os:vars]
+  ansible_ssh_transfer_method=piped
+  ```
 - **Bluetooth receiver is not active:** check that the adapter exists under
-  `/sys/class/bluetooth/` (default `hci0`), that `bluetooth.service` is active,
-  and that the adapter is not blocked with `rfkill list`. On Raspberry Pi
-  boards the internal Bluetooth chipset is often unreliable for audio; use a
-  USB dongle.
+  `/sys/class/bluetooth/` (default `hci0`) and that `bluetooth.service` is
+  active. On DietPi Orange Pi Zero 2W/Zero 3 boards also check
+  `sprd-bluetooth.service`, `/etc/modules-load.d/dietpi-enable_bluetooth.conf`
+  and `bluetoothctl show` (the controller should be `Powered: yes` and not
+  `off-blocked`). Run `sudo /usr/local/bin/roomcurve-bluetooth-prepare hci0`
+  to unblock and power it on. On Raspberry Pi boards the internal Bluetooth
+  chipset is often unreliable for audio; use a USB dongle.
 - **AirPlay build fails:** the target needs network access to GitHub, the
   build packages listed in the role, and enough CPU/RAM. Check the failed
   `Build and install` task output, then rerun `receivers.yml --tags airplay`.

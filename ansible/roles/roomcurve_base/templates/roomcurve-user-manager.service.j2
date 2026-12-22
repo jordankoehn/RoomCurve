@@ -1,0 +1,15 @@
+# Managed by Ansible.
+# Start the RoomCurve user manager at boot when systemd-logind/linger is not
+# available (headless DietPi images mask logind).
+[Unit]
+Description=RoomCurve systemd user manager
+Requires=user-runtime-dir@{{ roomcurve_uid }}.service user@{{ roomcurve_uid }}.service
+After=user-runtime-dir@{{ roomcurve_uid }}.service user@{{ roomcurve_uid }}.service dbus.service
+
+[Service]
+Type=oneshot
+ExecStart=/bin/true
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

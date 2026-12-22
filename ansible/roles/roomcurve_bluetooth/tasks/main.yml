@@ -1,10 +1,91 @@
 ---
+- name: Detect a USB Bluetooth controller
+  ansible.builtin.shell:
+    cmd: |
+      for d in /sys/bus/usb/devices/*; do
+        [ -e "$d" ] || continue
+        c=$(cat "$d/bDeviceClass" 2>/dev/null)
+        s=$(cat "$d/bDeviceSubClass" 2>/dev/null)
+        p=$(cat "$d/bDeviceProtocol" 2>/dev/null)
+        if [ "$c" = "e0" ] && [ "$s" = "01" ] && [ "$p" = "01" ]; then
+          basename "$(readlink -f "$d")"
+          exit 0
+        fi
+        c=$(cat "$d/bInterfaceClass" 2>/dev/null)
+        s=$(cat "$d/bInterfaceSubClass" 2>/dev/null)
+        p=$(cat "$d/bInterfaceProtocol" 2>/dev/null)
+        if [ "$c" = "e0" ] && [ "$s" = "01" ] && [ "$p" = "01" ]; then
+          basename "$(readlink -f "$d")"
+          exit 0
+        fi
+      done
+      exit 1
+  register: roomcurve_bluetooth_usb_probe
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Decide whether to use the onboard Bluetooth controller
+  ansible.builtin.set_fact:
+    roomcurve_bluetooth_usb_present: "{{ roomcurve_bluetooth_usb_probe.rc == 0 }}"
+    roomcurve_bluetooth_use_onboard: >-
+      {{ (roomcurve_bluetooth_usb_probe.rc != 0)
+         or not (roomcurve_bluetooth_prefer_usb | bool) }}
+
+- name: Check for the DietPi hardware helper
+  ansible.builtin.stat:
+    path: /boot/dietpi/func/dietpi-set_hardware
+  register: roomcurve_bluetooth_dietpi_helper
+
+- name: Check whether DietPi has Bluetooth disabled
+  ansible.builtin.stat:
+    path: /etc/modprobe.d/dietpi-disable_bluetooth.conf
+  register: roomcurve_bluetooth_dietpi_disabled
+
+# On Orange Pi Zero 2W/Zero 3/3B and similar boards, DietPi blacklists the
+# onboard UNISOC/Spreadtrum HCI module until its hardware setup enables it.
+# This installs sprd-bluetooth, removes the blacklist, loads sprdbt_tty and
+# writes /etc/modules-load.d/dietpi-enable_bluetooth.conf.
+- name: Enable onboard Bluetooth through DietPi
+  ansible.builtin.command:
+    cmd: /boot/dietpi/func/dietpi-set_hardware bluetooth enable
+  register: roomcurve_bluetooth_dietpi_enable
+  changed_when: true
+  when:
+    - not ansible_check_mode
+    - roomcurve_bluetooth_dietpi_helper.stat.exists
+    - roomcurve_bluetooth_dietpi_disabled.stat.exists
+    - roomcurve_bluetooth_use_onboard | bool
+
 - name: Install the Bluetooth receiver packages
   ansible.builtin.apt:
     name: "{{ roomcurve_bluetooth_packages }}"
     state: present
     update_cache: true
     cache_valid_time: 3600
+
+- name: Check for the UNISOC/Spreadtrum Bluetooth attachment unit
+  ansible.builtin.stat:
+    path: /lib/systemd/system/sprd-bluetooth.service
+  register: roomcurve_bluetooth_sprd_unit
+
+- name: Enable the UNISOC/Spreadtrum Bluetooth attachment service
+  ansible.builtin.systemd_service:
+    name: sprd-bluetooth.service
+    enabled: true
+    state: started
+  failed_when: false
+  when:
+    - not ansible_check_mode
+    - roomcurve_bluetooth_sprd_unit.stat.exists
+    - roomcurve_bluetooth_use_onboard | bool
+
+- name: Give the Bluetooth adapter time to appear
+  ansible.builtin.wait_for:
+    path: "/sys/class/bluetooth/{{ roomcurve_bluetooth_adapter }}"
+    timeout: 15
+  failed_when: false
+  when: not ansible_check_mode
 
 - name: Check for the Bluetooth adapter
   ansible.builtin.stat:
@@ -57,6 +138,15 @@
   notify:
     - Reload systemd for Bluetooth receivers
     - Restart BlueALSA service
+
+- name: Install the Bluetooth adapter preparation helper
+  ansible.builtin.copy:
+    src: roomcurve-bluetooth-prepare
+    dest: /usr/local/bin/roomcurve-bluetooth-prepare
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart Bluetooth pairing agent
 
 - name: Install the Bluetooth pairing agent unit
   ansible.builtin.template:
@@ -167,8 +257,9 @@
       Bluetooth is not ready (adapter {{ roomcurve_bluetooth_adapter }} present:
       {{ roomcurve_bluetooth_adapter_present }}; bluetooth.service active:
       {{ roomcurve_bluetooth_system_services.results[0].rc == 0 }}). The pairing
-      agent is enabled but was not started. Check bluetooth.service and
-      bluealsa.service, then rerun this playbook.
+      agent is enabled but was not started. Check bluetooth.service,
+      bluealsa.service and, on DietPi boards with onboard Bluetooth such as
+      Orange Pi Zero 2W, sprd-bluetooth.service, then rerun this playbook.
   when:
     - not ansible_check_mode
     - not (roomcurve_bluetooth_ready | bool)
