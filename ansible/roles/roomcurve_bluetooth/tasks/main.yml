@@ -64,6 +64,17 @@
     update_cache: true
     cache_valid_time: 3600
 
+# The distro's system bluealsa-aplay.service and RoomCurve's user receiver
+# both open the same BlueALSA PCM; the second opener gets EBUSY. Keep the
+# distro player stopped and masked so only RoomCurve's receiver runs.
+- name: Disable the conflicting system BlueALSA player
+  ansible.builtin.systemd_service:
+    name: bluealsa-aplay.service
+    enabled: false
+    state: stopped
+    masked: true
+  when: not ansible_check_mode
+
 - name: Check for the UNISOC/Spreadtrum Bluetooth attachment unit
   ansible.builtin.stat:
     path: /lib/systemd/system/sprd-bluetooth.service
