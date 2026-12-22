@@ -20,3 +20,5 @@ roomcurve_bluetooth_packages:
   - bluez-tools
   - bluez-alsa-utils
   - libasound2-plugins
+  - python3-dbus
+  - python3-gi

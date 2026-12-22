@@ -1,0 +1,16 @@
+[Unit]
+Description=Trust paired Bluetooth devices for RoomCurve
+Wants=bluetooth.service
+After=bluetooth.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/roomcurve-bluetooth-trust.py
+Restart=always
+RestartSec=2
+
+NoNewPrivileges=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=multi-user.target

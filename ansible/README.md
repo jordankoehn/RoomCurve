@@ -213,6 +213,13 @@ All three receivers expose their service on the home network, so keep the
 server off the public internet. Bluetooth pairing is open (no PIN), which is
 convenient on a trusted home network but not suitable for shared networks.
 
+BlueZ pairing and trust are separate. The Just Works agent accepts pairing
+requests; a small `roomcurve-bluetooth-trust.service` D-Bus client watches
+BlueZ for newly paired devices and marks them trusted immediately, so phones
+can reconnect and use their audio profiles without manual `bluetoothctl trust`
+or polling. Because this trusts anything that pairs, keep the server on a
+trusted home network.
+
 Useful checks on the target:
 
 ```bash

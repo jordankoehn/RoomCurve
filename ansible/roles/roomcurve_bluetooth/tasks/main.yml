@@ -148,6 +148,24 @@
     mode: "0755"
   notify: Restart Bluetooth pairing agent
 
+- name: Install the paired-device trust daemon
+  ansible.builtin.copy:
+    src: roomcurve-bluetooth-trust.py
+    dest: /usr/local/bin/roomcurve-bluetooth-trust.py
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart RoomCurve Bluetooth trust service
+
+- name: Install the paired-device trust service
+  ansible.builtin.template:
+    src: roomcurve-bluetooth-trust.service.j2
+    dest: /etc/systemd/system/roomcurve-bluetooth-trust.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart RoomCurve Bluetooth trust service
+
 - name: Install the Bluetooth pairing agent unit
   ansible.builtin.template:
     src: bt-agent@.service.j2
@@ -224,6 +242,13 @@
     - bluetooth.service
     - bluealsa.service
   failed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start the paired-device trust service
+  ansible.builtin.systemd_service:
+    name: roomcurve-bluetooth-trust.service
+    enabled: true
+    state: started
   when: not ansible_check_mode
 
 - name: Check whether Bluetooth and BlueALSA are active
