@@ -4,6 +4,15 @@
   become: true
 
   pre_tasks:
+    - name: Install the RoomCurve virtual sink wait helper
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/roles/roomcurve_base/files/roomcurve-wait-sink"
+        dest: /usr/local/bin/roomcurve-wait-sink
+        owner: root
+        group: root
+        mode: "0755"
+      tags: always
+
     - name: Look up the RoomCurve user
       ansible.builtin.getent:
         database: passwd

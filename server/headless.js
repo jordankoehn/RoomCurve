@@ -168,15 +168,32 @@ function memSave(o) {
     w(memFile(), JSON.stringify(o.config)); w(memInfo(), JSON.stringify({ on: true, vol: +o.vol || 0, mute: !!o.mute, port: okPort(o.port), ch: +o.config.devices.capture.channels === 8 ? 8 : 6 })); return true;   // JSON è YAML valido
   } catch (e) { log('[camilladsp] ' + e.message); return false; }
 }
-async function autoStart() {
-  const mem = memLoad(); if (!mem) return;
+async function autoStart(ensureSink) {
+  const mem = memLoad();
+  const wantSink = ensureSink === true && process.platform === 'linux';
+  if (!mem && !wantSink) return;
   let pref = ''; try { pref = JSON.parse(cfgLoad() || '{}').cam.path || ''; } catch (e) {}
-  const usesPulse = /rc_pulse|"Pulse"/.test(fs.readFileSync(memFile(), 'utf8'));
+  let channels = mem ? mem.ch : 6;
+  if (!mem) {
+    try {
+      const c = JSON.parse(cfgLoad() || '{}');
+      channels = c && c.dsp && c.dsp.layout === '7.1' ? 8 : 6;
+    } catch (e) {}
+  }
+  const usesPulse = mem ? /rc_pulse|"Pulse"/.test(fs.readFileSync(memFile(), 'utf8')) : true;
+  if (!usesPulse) {
+    if (mem) { const exe = camFind(pref); if (exe) { log('[server] riparto da solo con l\'ultima correzione'); camStart(exe, mem.port); } }
+    return;
+  }
   for (let i = 0; i < 60 && !quitting && !camWanted; i++) {   // dopo l'accensione PulseAudio/PipeWire può metterci un po'
-    const exe = camFind(pref), r = usesPulse ? await Pulse.virtual(true, log, mem.ch) : { ok: true };
+    const exe = mem ? camFind(pref) : null;
+    const r = await Pulse.virtual(true, log, channels);
     if (camWanted) return;
-    if (exe && r.ok) { log('[server] riparto da solo con l\'ultima correzione'); camStart(exe, mem.port); return; }
-    if (i === 0) log('[server] aspetto ' + (exe ? 'PulseAudio/PipeWire: ' + r.msg : 'il programma camilladsp'));
+    if (r.ok) {
+      if (!mem) return;
+      if (exe) { log('[server] riparto da solo con l\'ultima correzione'); camStart(exe, mem.port); return; }
+    }
+    if (i === 0) log('[server] aspetto ' + (mem && !exe ? 'il programma camilladsp' : 'PulseAudio/PipeWire: ' + r.msg));
     await new Promise(z => setTimeout(z, 3000));
   }
 }
@@ -560,7 +577,7 @@ function startHeadless(opts) {
     const p = addr.port || port;
     const ips = lanIps();
     log('[server] RoomCurve Server headless pronto sulla porta ' + p + ' (codice in server.json, solo rete di casa)');
-    if (opts.auto !== false) autoStart().catch(e => log('[server] ' + e.message));
+    if (opts.auto !== false) autoStart(opts.ensureSink === true).catch(e => log('[server] ' + e.message));
     for (const ip of ips) log('[server] apri http://' + ip + ':' + p + '/?k=CODICE');   // il codice non si scrive nel registro / never log the code
     return {
       port: p, key, ips,
@@ -571,7 +588,7 @@ function startHeadless(opts) {
 }
 
 function run() {
-  startHeadless({}).then(info => {
+  startHeadless({ ensureSink: true }).then(info => {
     const stop = () => { quitting = true; camStop(); info.close().finally(() => process.exit(0)); };
     process.once('SIGINT', stop);
     process.once('SIGTERM', stop);

@@ -5,6 +5,7 @@ After=bluealsa.service pipewire.socket pipewire-pulse.socket roomcurve-server.se
 
 [Service]
 Type=simple
+ExecStartPre=/usr/local/bin/roomcurve-wait-sink
 ExecStart=/usr/bin/bluealsa-aplay --pcm={{ roomcurve_bluetooth_alsa_pcm }} --profile-a2dp --volume=software --single-audio
 Restart=always
 RestartSec=3

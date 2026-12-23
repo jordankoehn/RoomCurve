@@ -54,6 +54,14 @@
     quiet: true
   when: not ansible_check_mode
 
+- name: Install the RoomCurve virtual sink wait helper
+  ansible.builtin.copy:
+    src: roomcurve-wait-sink
+    dest: /usr/local/bin/roomcurve-wait-sink
+    owner: root
+    group: root
+    mode: "0755"
+
 - name: Ensure the audio group exists
   ansible.builtin.group:
     name: "{{ roomcurve_audio_group }}"

@@ -6,6 +6,7 @@ After=pipewire.socket pipewire-pulse.socket roomcurve-server.service
 [Service]
 Type=simple
 EnvironmentFile={{ roomcurve_spotify_env_file }}
+ExecStartPre=/usr/local/bin/roomcurve-wait-sink
 ExecStart=/usr/bin/librespot
 Restart=always
 RestartSec=5

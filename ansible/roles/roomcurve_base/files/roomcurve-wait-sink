@@ -1,0 +1,13 @@
+#!/bin/sh
+# Wait until RoomCurve's virtual sink exists before starting a receiver.
+# Starting earlier makes PipeWire fall back to the default physical output
+# (for example the USB DAC) instead of routing audio through RoomCurve.
+i=0
+while [ "$i" -lt 60 ]; do
+    if pactl list short sinks 2>/dev/null | awk -F '\t' '$2 == "roomcurve" { found = 1 } END { exit !found }'; then
+        exit 0
+    fi
+    i=$((i + 1))
+    sleep 1
+done
+exit 1
