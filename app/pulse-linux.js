@@ -36,11 +36,34 @@ function run(cmd, args) {
     p.on('error', e => res({ code: -1, out, err: e.message })); p.on('exit', code => res({ code, out, err }));
   });
 }
-const parse = out => out.split('\n').filter(Boolean).map(l => { const c = l.split('\t'), m = /(\d+)ch\s+(\d+)Hz/.exec(c[3] || ''); return { name: c[1], ch: m ? +m[1] : 2, rate: m ? +m[2] : 48000 }; });
+const parse = out => out.split('\n').filter(Boolean).map(l => { const c = l.split('\t'), m = /(\d+)ch\s+(\d+)Hz/.exec(c[3] || ''); return { idx: +c[0], name: c[1], ch: m ? +m[1] : 2, rate: m ? +m[2] : 48000 }; });
 async function sinks() {
   const r = await run('pactl', ['list', 'short', 'sinks']);
   if (r.code !== 0) return { ok: false, msg: r.err || 'pactl non trovato' };
   return { ok: true, def: (await run('pactl', ['get-default-sink'])).out.trim(), sinks: parse(r.out), spreads: await spreads() };
+}
+// Is the selected sink present and is CamillaDSP's playback stream really attached to it?
+// PipeWire can keep a stale stream on the default sink (roomcurve) after boot even if
+// CamillaDSP asked for the DAC, so this reports both facts separately.
+async function route(target) {
+  const l = await sinks();
+  if (!l.ok) return { ok: false, msg: l.msg };
+  const wanted = String(target || '');
+  const sink = wanted ? l.sinks.find(x => x.name === wanted) : null;
+  const r = await run('pactl', ['list', 'sink-inputs']);
+  if (r.code !== 0) return { ok: false, msg: r.err || 'pactl non risponde' };
+  const streams = [];
+  for (const block of r.out.split(/^Sink Input #/m).slice(1)) {
+    const id = parseInt(block, 10), sm = /^\s*Sink:\s*(\d+)/m.exec(block);
+    const am = /application\.name = "((?:[^"\\]|\\.)*)"/.exec(block);
+    const tm = /target\.object = "((?:[^"\\]|\\.)*)"/.exec(block);
+    if (!Number.isFinite(id)) continue;
+    const app = (am ? am[1] : '').replace(/\\"/g, '"');
+    if (app !== 'CamillaDSP') continue;
+    const sinkIdx = sm ? +sm[1] : null;
+    streams.push({ id, sink: sinkIdx, sinkName: (l.sinks.find(x => x.idx === sinkIdx) || {}).name || '', target: tm ? tm[1] : '' });
+  }
+  return { ok: true, target: wanted, present: !!sink, attached: !!sink && streams.some(x => x.sink === sink.idx), streams };
 }
 // il vecchio PulseAudio (non PipeWire) manda da solo la musica stereo a tutte le casse, se non gli si dice di no nella sua configurazione
 async function spreads() {
@@ -82,4 +105,4 @@ function stop(p, now) {
   try { p.kill(now ? 'SIGKILL' : 'SIGTERM'); } catch (e) {}
   if (!now) setTimeout(() => { if (p.exitCode === null && p.signalCode === null) try { p.kill('SIGKILL'); } catch (e) {} }, 700);
 }
-module.exports = { pluginPath, camEnv, canMap, noisy, sinks, virtual, stop, run };
+module.exports = { pluginPath, camEnv, canMap, noisy, sinks, route, virtual, stop, run };

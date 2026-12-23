@@ -269,6 +269,7 @@
     remoteState: () => {},
     remoteSnapshot: () => {},
     pulseSinks: () => invoke('pulse-sinks'),
+    pulseRoute: target => invoke('pulse-route', target),
     camRemember: o => invoke('cam-remember', o).catch(() => false),
     pulseVirtual: (d, ch) => invoke('pulse-virtual', d, ch),
     aiModels: () => invoke('ai-models'),

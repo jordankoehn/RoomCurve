@@ -31,5 +31,13 @@
   function camillaStuck(state, consecutive) {
     return !!state && !/running/i.test(String(state)) && (consecutive || 0) >= 3;
   }
-  return { resolveDevice, plan, camillaStuck };
+  // Linux/Pulse: what to do with CamillaDSP's output stream for the selected sink.
+  // skip = not applicable, wait = sink not present yet, ok = stream attached,
+  // reload = sink exists but CamillaDSP/PipeWire attached the stream elsewhere.
+  function camillaRoute(route) {
+    if (!route || route.ok === false || !route.target) return 'skip';
+    if (!route.present) return 'wait';
+    return route.attached ? 'ok' : 'reload';
+  }
+  return { resolveDevice, plan, camillaStuck, camillaRoute };
 });

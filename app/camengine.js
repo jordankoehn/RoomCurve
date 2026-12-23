@@ -74,6 +74,54 @@
   }
   const ownSrc = () => { const s = S(); return !s.capture || s.capture === 'roomcurve.monitor'; };
   const wantCh = () => { const a = window.__app; return a && a.D && a.D.dsp && a.D.dsp.layout === '7.1' ? 8 : 6; };
+  /* Linux/Pulse output guard.
+     At boot PipeWire may not have created the selected sink yet, or may attach
+     CamillaDSP's stream to the default sink (roomcurve) instead of it. Wait for
+     the sink, check the real route, and reload CamillaDSP's config if needed. */
+  let routeFixAt = 0;
+  const pulseTarget = () => {
+    const s = S(); if ((s.backend || 'Pulse') !== 'Pulse') return '';
+    return s.playback || pout || '';
+  };
+  async function routeState(target) {
+    if (!target || !X.pulseRoute) return null;
+    let r; try { r = await X.pulseRoute(target); } catch (e) { return null; }
+    if (!r || !r.ok) return null;
+    return window.RCReconnect ? RCReconnect.camillaRoute(r) : (r.present ? (r.attached ? 'ok' : 'reload') : 'wait');
+  }
+  async function waitOutputSink(ms) {
+    const s = S(); if ((s.backend || 'Pulse') !== 'Pulse' || !X.pulseRoute) return;
+    const end = Date.now() + (ms || 15000);
+    for (;;) {
+      if (!s.playback && !pout && X.pulseSinks) {
+        try { const l = await X.pulseSinks(); if (l && l.ok) { const real = l.sinks.filter(x => x.name !== 'roomcurve'); const pick = real.find(x => x.name === l.def) || real[0]; if (pick) pout = pick.name; } } catch (e) {}
+      }
+      const target = pulseTarget();
+      if (!target) return;
+      let r = null; try { r = await X.pulseRoute(target); } catch (e) {}
+      if (!r || !r.ok || r.present) return;
+      if (Date.now() >= end) throw new Error('la scheda d\'uscita scelta non è collegata: ' + target);
+      await sleep(250);
+    }
+  }
+  async function waitRoute(target, ms) {
+    const end = Date.now() + (ms || 0);
+    for (;;) {
+      let r = null; try { r = await X.pulseRoute(target); } catch (e) {}
+      if (!r || !r.ok) return null;
+      const st = window.RCReconnect ? RCReconnect.camillaRoute(r) : (r.present ? (r.attached ? 'ok' : 'reload') : 'wait');
+      if (st === 'ok' || (st === 'reload' && r.streams && r.streams.length)) return st;
+      if (Date.now() >= end) return st;
+      await sleep(150);
+    }
+  }
+  async function fixRoute(conf) {
+    const target = pulseTarget(); if (!target || !X.pulseRoute) return;
+    const st = await waitRoute(target, 900);
+    if (st !== 'reload' || Date.now() - routeFixAt < 2500) return;
+    routeFixAt = Date.now();
+    try { await call('SetConfigJson', JSON.stringify(conf)); await sleep(350); await volume(); } catch (e) {}
+  }
   async function pulseReady() {
     const s = S(); if ((s.backend || 'Pulse') !== 'Pulse') return;
     const r = await X.pulseVirtual(ownSrc() ? s.makeDefault !== false : null, wantCh()); if (!r || !r.ok) throw new Error('Non riesco a creare la scheda virtuale RoomCurve: ' + (r && r.msg || ''));
@@ -124,6 +172,7 @@
     await call('SetConfigJson', JSON.stringify(conf));
     if (!running) { running = true; status(); startPoll(); }
     await volume(); remember(conf);
+    await fixRoute(conf);
   }
   // server leggero: l'ultima correzione resta sul server, così riparte da sola dopo un riavvio (mai durante misure e prove)
   let lastConf = null, remT = null;
@@ -166,6 +215,8 @@
         stuckN = want && state && !/running/i.test(String(state)) ? stuckN + 1 : 0;
         const stuck = window.RCReconnect ? RCReconnect.camillaStuck(state, stuckN) : stuckN >= 3;
         if (stuck && Date.now() - lastHeal > 5000) { lastHeal = Date.now(); stuckN = 0; await upload(); }
+        const target = pulseTarget();
+        if (target && (await routeState(target)) === 'reload' && Date.now() - lastHeal > 5000) { lastHeal = Date.now(); await upload(); }
       } catch (e) {}
     }, 1000);
   }
@@ -196,7 +247,7 @@
         case 'volume': vol = { db: o.db || 0, mute: !!o.mute }; await volume(); remember(); break;
         case 'start': {
           want = true;
-          await pulseReady(); await ensure(); await upload(); break;
+          await pulseReady(); await waitOutputSink(15000); await ensure(); await upload(); break;
         }
         case 'stop': want = false; clearTimeout(remT); if (X.camRemember) X.camRemember({ on: false }); running = false; stuckN = 0; det = { stereoMs: 0, fillMs: 0, mode: 'native' }; stopPoll(); try { await call('Stop'); } catch (e) {} status(); break;
         case 'quit': want = false; running = false; stopPoll(); await X.camStop(); break;

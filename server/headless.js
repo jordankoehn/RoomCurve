@@ -378,6 +378,7 @@ function makeHandlers() {
     'cam-pick': () => null,
     'cam-files': files => camFiles(files),
     'pulse-sinks': () => Pulse.sinks(),
+    'pulse-route': target => Pulse.route(target),
     'cam-remember': o => memSave(o),
     'session-claim': id => claim(id),
     'pulse-virtual': (makeDefault, ch) => Pulse.virtual(makeDefault, log, ch),

@@ -26,6 +26,11 @@ ok(R.plan({ ...base, running: true, devices: [virt, xmos] }) === null, 'già att
 ok(R.plan({ ...base, measuring: true, devices: [virt, xmos] }) === null, 'in misura: niente riavvio');
 // CamillaDSP fermo ma vivo
 ok(!R.camillaStuck('Running', 5) && !R.camillaStuck('Inactive', 2) && R.camillaStuck('Inactive', 3), 'CamillaDSP: ricarica solo dopo 3 controlli fermo');
+// uscita Linux/Pulse: aspetta la scheda, verifica il collegamento vero, ricarica se finito altrove
+ok(R.camillaRoute({ ok: true, target: 'dac', present: false, attached: false, streams: [] }) === 'wait', 'uscita: scheda non ancora presente, aspetta');
+ok(R.camillaRoute({ ok: true, target: 'dac', present: true, attached: false, streams: [{ id: 1, sinkName: 'roomcurve' }] }) === 'reload', 'uscita: stream su un\'altra scheda, ricarica');
+ok(R.camillaRoute({ ok: true, target: 'dac', present: true, attached: true, streams: [{ id: 1, sinkName: 'dac' }] }) === 'ok', 'uscita: stream sulla scheda giusta');
+ok(R.camillaRoute({ ok: false }) === 'skip', 'uscita: Pulse non disponibile, nessun intervento');
 
 console.log(fail ? `riconnessione: ${fail}/${n} NO` : `riconnessione: ${n}/${n} ok`);
 process.exit(fail ? 1 : 0);

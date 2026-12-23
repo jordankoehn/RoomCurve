@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('cabina', {
   remoteState: st => ipcRenderer.send('remote-state', st),
   remoteSnapshot: st => ipcRenderer.send('remote-snapshot', st),
   pulseSinks: () => inv('pulse-sinks'),
+  pulseRoute: target => inv('pulse-route', target),
   pulseVirtual: (d, ch) => inv('pulse-virtual', d, ch),
   aiModels: () => inv('ai-models'),
   aiChat: req => inv('ai-chat', req),

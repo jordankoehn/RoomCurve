@@ -893,6 +893,11 @@ console.log('RTA: rumore rosa ideale letto piatto sui terzi d\'ottava');
   ok(/if \(strictAsio\) \{ CloseOut\(\); throw; \}/.test(EN2), 'riconnessione ASIO: nella ripresa niente strada sbagliata');
   ok(/devicechange/.test(AJ2) && /RCReconnect\.plan/.test(AJ2) && /Scheda audio ricollegata: correzione ripresa/.test(AJ2), 'riconnessione interfaccia: elenco aggiornato e ripresa da sola');
   ok(/camillaStuck/.test(CE2), 'riconnessione CamillaDSP: ricarica se resta fermo');
+  ok(RC.camillaRoute({ ok: true, target: 'dac', present: false, attached: false }) === 'wait'
+     && RC.camillaRoute({ ok: true, target: 'dac', present: true, attached: false, streams: [{}] }) === 'reload'
+     && RC.camillaRoute({ ok: true, target: 'dac', present: true, attached: true }) === 'ok'
+     && RC.camillaRoute({ ok: false }) === 'skip', 'uscita Linux/Pulse: aspetta la scheda e ricarica il flusso se finito altrove');
+  ok(/pulseRoute/.test(CE2) && /waitOutputSink/.test(CE2) && /fixRoute/.test(CE2), 'uscita Linux/Pulse: controllo e ricarica collegati a RoomCurve');
 }
   console.log(`\n${n - fail}/${n} controlli superati`);
   process.exit(fail ? 1 : 0);
