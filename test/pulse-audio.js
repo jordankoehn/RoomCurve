@@ -35,12 +35,16 @@ async function cam(layout, chOut) {
     for (let k = 0; k < n; k++) { const r = await tone(n, k, k === 3 ? 50 : 700, n); const others = r ? Math.max(...r.filter((_, j) => j !== k)) : 0;
       ok(r && Math.abs(r[k] - gain[k]) < 0.3 && others < -60, `${layout} ${MAP[k]}: esce solo dalla sua cassa (${r ? r[k].toFixed(1) : '-'} dB, attesi ${gain[k]}; altre casse ${others.toFixed(0)})`); }
     const s = await tone(2, 0, 700, n); ok(s && Math.abs(s[0]) < 0.3 && Math.max(...s.slice(1)) < -60, layout + ': la musica stereo resta davanti');
-    { // il controllo dell'uscita con il CamillaDSP vero: lo riconosce, e lo riporta sulla scheda scelta se il sistema lo mette altrove
-      const other = execFileSync('pactl', ['load-module', 'module-null-sink', 'sink_name=altra', 'rate=48000', 'channels=' + n]).toString().trim(), a = await Pulse.route('dac');
-      ok(a.ok && a.attached && a.streams.length === 1, layout + ': il flusso di CamillaDSP è riconosciuto sulla scheda scelta');
-      if (a.streams[0]) execFileSync('pactl', ['move-sink-input', String(a.streams[0].id), 'altra']); await sleep(300); const b = await Pulse.route('dac'), d = await Pulse.route('dac', true), e = await Pulse.route('dac');
-      ok(b.present && !b.attached && d.attached && e.attached, layout + ': spostato su un\'altra scheda, viene riportato su quella scelta'); execFileSync('pactl', ['unload-module', other]); }
     Pulse.stop(c); await sleep(1200); ok(c.exitCode !== null || c.signalCode !== null, 'CamillaDSP si chiude'); execFileSync('pactl', ['unload-module', dac]);
+  }
+  // il controllo dell'uscita con il CamillaDSP vero: lo riconosce, e lo riporta sulla scheda scelta se il sistema lo mette altrove
+  for (const [layout, n] of [['5.1', 6], ['7.1', 8]]) {
+    const sink = name => execFileSync('pactl', ['load-module', 'module-null-sink', 'sink_name=' + name, 'rate=48000', 'channels=' + n, 'channel_map=' + MAP.slice(0, n).join(',')]).toString().trim(), dac = sink('dac');
+    const { c } = await cam(layout, n), other = sink('altra'), a = await Pulse.route('dac');
+    ok(a.ok && a.attached && a.streams.length === 1, layout + ': il flusso di CamillaDSP è riconosciuto sulla scheda scelta');
+    if (a.streams[0]) execFileSync('pactl', ['move-sink-input', String(a.streams[0].id), 'altra']); await sleep(300); const b = await Pulse.route('dac'), d = await Pulse.route('dac', true), e = await Pulse.route('dac');
+    ok(b.present && !b.attached && d.attached && e.attached, layout + ': spostato su un\'altra scheda, viene riportato su quella scelta');
+    Pulse.stop(c); await sleep(1200); execFileSync('pactl', ['unload-module', other]); execFileSync('pactl', ['unload-module', dac]);
   }
   ok(await (async () => !(await Pulse.sinks()).spreads)(), 'avviso «stereo su tutte le casse» solo quando serve');
   for (const k of kids) try { if (k.spawnargs[0] === 'dbus-run-session') process.kill(-k.pid); else k.kill(); } catch (e) {}
