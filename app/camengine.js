@@ -77,8 +77,8 @@
   /* Linux/Pulse output guard.
      At boot PipeWire may not have created the selected sink yet, or may attach
      CamillaDSP's stream to the default sink (roomcurve) instead of it. Wait for
-     the sink, check the real route, and reload CamillaDSP's config if needed. */
-  let routeFixAt = 0;
+     the sink, check the real route, and move the stream if needed. */
+  let routeAt = 0;
   const pulseTarget = () => {
     const s = S(); if ((s.backend || 'Pulse') !== 'Pulse') return '';
     return s.playback || pout || '';
@@ -87,7 +87,7 @@
     if (!target || !X.pulseRoute) return null;
     let r; try { r = await X.pulseRoute(target); } catch (e) { return null; }
     if (!r || !r.ok) return null;
-    return window.RCReconnect ? RCReconnect.camillaRoute(r) : (r.present ? (r.attached ? 'ok' : 'reload') : 'wait');
+    return window.RCReconnect ? RCReconnect.camillaRoute(r) : 'skip';
   }
   async function waitOutputSink(ms) {
     const s = S(); if ((s.backend || 'Pulse') !== 'Pulse' || !X.pulseRoute) return;
@@ -104,23 +104,14 @@
       await sleep(250);
     }
   }
-  async function waitRoute(target, ms) {
-    const end = Date.now() + (ms || 0);
-    for (;;) {
-      let r = null; try { r = await X.pulseRoute(target); } catch (e) {}
-      if (!r || !r.ok) return null;
-      const st = window.RCReconnect ? RCReconnect.camillaRoute(r) : (r.present ? (r.attached ? 'ok' : 'reload') : 'wait');
-      if (st === 'ok' || (st === 'reload' && r.streams && r.streams.length)) return st;
-      if (Date.now() >= end) return st;
-      await sleep(150);
-    }
-  }
-  async function fixRoute(conf) {
+  // dopo un avvio il flusso può comparire con un attimo di ritardo
+  async function fixRoute() {
     const target = pulseTarget(); if (!target || !X.pulseRoute) return;
-    const st = await waitRoute(target, 900);
-    if (st !== 'reload' || Date.now() - routeFixAt < 2500) return;
-    routeFixAt = Date.now();
-    try { await call('SetConfigJson', JSON.stringify(conf)); await sleep(350); await volume(); } catch (e) {}
+    for (const end = Date.now() + 900; ; await sleep(150)) {
+      const st = await routeState(target); routeAt = Date.now();
+      if (st === 'move') { try { await X.pulseRoute(target, true); } catch (e) {} }
+      if (st !== 'wait' || Date.now() >= end) return;
+    }
   }
   async function pulseReady() {
     const s = S(); if ((s.backend || 'Pulse') !== 'Pulse') return;
@@ -172,7 +163,7 @@
     await call('SetConfigJson', JSON.stringify(conf));
     if (!running) { running = true; status(); startPoll(); }
     await volume(); remember(conf);
-    await fixRoute(conf);
+    await fixRoute();
   }
   // server leggero: l'ultima correzione resta sul server, così riparte da sola dopo un riavvio (mai durante misure e prove)
   let lastConf = null, remT = null;
@@ -215,8 +206,8 @@
         stuckN = want && state && !/running/i.test(String(state)) ? stuckN + 1 : 0;
         const stuck = window.RCReconnect ? RCReconnect.camillaStuck(state, stuckN) : stuckN >= 3;
         if (stuck && Date.now() - lastHeal > 5000) { lastHeal = Date.now(); stuckN = 0; await upload(); }
-        const target = pulseTarget();
-        if (target && (await routeState(target)) === 'reload' && Date.now() - lastHeal > 5000) { lastHeal = Date.now(); await upload(); }
+        // ogni 5 secondi basta: ogni controllo avvia due programmi, e un mini PC è lento
+        if (want && Date.now() - routeAt > 5000) { routeAt = Date.now(); const target = pulseTarget(); if (target && (await routeState(target)) === 'move') await X.pulseRoute(target, true); }
       } catch (e) {}
     }, 1000);
   }

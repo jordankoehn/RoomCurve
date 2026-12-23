@@ -31,7 +31,7 @@ const noisy = l => /Capture read \d+ frames instead of the requested/i.test(l);
 function run(cmd, args) {
   return new Promise(res => {
     let out = '', err = '', p;
-    try { p = spawn(cmd, args, { windowsHide: true }); } catch (e) { return res({ code: -1, out: '', err: e.message }); }
+    try { p = spawn(cmd, args, { windowsHide: true, env: { ...process.env, LC_ALL: 'C' } }); } catch (e) { return res({ code: -1, out: '', err: e.message }); }
     p.stdout.on('data', d => { out += d; }); p.stderr.on('data', d => { err += d; });
     p.on('error', e => res({ code: -1, out, err: e.message })); p.on('exit', code => res({ code, out, err }));
   });
@@ -45,11 +45,14 @@ async function sinks() {
 // Is the selected sink present and is CamillaDSP's playback stream really attached to it?
 // PipeWire can keep a stale stream on the default sink (roomcurve) after boot even if
 // CamillaDSP asked for the DAC, so this reports both facts separately.
-async function route(target) {
-  const l = await sinks();
-  if (!l.ok) return { ok: false, msg: l.msg };
-  const wanted = String(target || '');
-  const sink = wanted ? l.sinks.find(x => x.name === wanted) : null;
+// CamillaDSP is called "CamillaDSP" when it opens Pulse directly, "ALSA plug-in [camilladsp]" through rc_pulse
+// (RoomCurve's normal way). fix: move the stream. Sending the same config again does nothing: CamillaDSP ignores it.
+const isCam = app => app === 'CamillaDSP' || /^ALSA plug-in \[[^\]]*camilladsp[^\]]*\]$/i.test(app);
+async function route(target, fix) {
+  const q = await run('pactl', ['list', 'short', 'sinks']);
+  if (q.code !== 0) return { ok: false, msg: q.err || 'pactl non trovato' };
+  const all = parse(q.out), wanted = String(target || '');
+  const sink = wanted ? all.find(x => x.name === wanted) : null;
   const r = await run('pactl', ['list', 'sink-inputs']);
   if (r.code !== 0) return { ok: false, msg: r.err || 'pactl non risponde' };
   const streams = [];
@@ -59,11 +62,12 @@ async function route(target) {
     const tm = /target\.object = "((?:[^"\\]|\\.)*)"/.exec(block);
     if (!Number.isFinite(id)) continue;
     const app = (am ? am[1] : '').replace(/\\"/g, '"');
-    if (app !== 'CamillaDSP') continue;
+    if (!isCam(app)) continue;
     const sinkIdx = sm ? +sm[1] : null;
-    streams.push({ id, sink: sinkIdx, sinkName: (l.sinks.find(x => x.idx === sinkIdx) || {}).name || '', target: tm ? tm[1] : '' });
+    streams.push({ id, sink: sinkIdx, sinkName: (all.find(x => x.idx === sinkIdx) || {}).name || '', target: tm ? tm[1] : '' });
   }
-  return { ok: true, target: wanted, present: !!sink, attached: !!sink && streams.some(x => x.sink === sink.idx), streams };
+  if (fix && sink) for (const x of streams) if (x.sink !== sink.idx && (await run('pactl', ['move-sink-input', String(x.id), sink.name])).code === 0) { x.sink = sink.idx; x.sinkName = sink.name; }
+  return { ok: true, target: wanted, present: !!sink, attached: !!sink && streams.length > 0 && streams.every(x => x.sink === sink.idx), streams };
 }
 // il vecchio PulseAudio (non PipeWire) manda da solo la musica stereo a tutte le casse, se non gli si dice di no nella sua configurazione
 async function spreads() {

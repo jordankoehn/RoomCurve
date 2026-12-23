@@ -343,7 +343,7 @@ ipcMain.handle('cam-files', (e, files) => {
 });
 // PulseAudio / PipeWire: elenco delle uscite e scheda virtuale "RoomCurve" a 8 canali
 ipcMain.handle('pulse-sinks', () => Pulse.sinks());
-ipcMain.handle('pulse-route', (e, target) => Pulse.route(target));
+ipcMain.handle('pulse-route', (e, target, fix) => Pulse.route(target, fix === true));
 ipcMain.handle('pulse-virtual', (e, makeDefault, ch) => Pulse.virtual(makeDefault, log, ch));
 
 /* ---------- controllo completo da browser: specchio vivo dell'interfaccia sulla rete di casa (solo con codice segreto) ---------- */
