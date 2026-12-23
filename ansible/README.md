@@ -208,6 +208,9 @@ What each role installs:
   required by librespot. The
   displayed name is `roomcurve_spotify_name` (defaults to
   `roomcurve_receiver_name`). Settings live in `/etc/roomcurve/spotify.env`.
+  Some Spotify accounts cannot play through librespot because Spotify refuses
+  the legacy audio key; see the troubleshooting entry below and
+  [librespot issue #1649](https://github.com/librespot-org/librespot/issues/1649).
 
 All three receivers expose their service on the home network, so keep the
 server off the public internet. Bluetooth pairing is open (no PIN), which is
@@ -360,6 +363,16 @@ would require an AC-3 encoder after RoomCurve and is not part of this bridge.
   `journalctl _SYSTEMD_USER_UNIT=roomcurve-spotify.service -f`. The package's
   system service is intentionally masked; only the RoomCurve user service
   should run.
+- **Spotify Connect lists RoomCurve but skips every track:** if the log shows
+  `librespot_core::audio_key: error audio key 0 1` followed by
+  `Unable to load key ... Service unavailable { audio key error }`, Spotify is
+  refusing the audio decryption key for that account. This is a Spotify-side
+  eSDK/legacy-key restriction, not a RoomCurve, network, or PulseAudio issue;
+  librespot authenticates and loads metadata but cannot decrypt or play the
+  tracks. There is currently no librespot configuration workaround. Test with
+  another Spotify Premium account; affected accounts can use Bluetooth or
+  AirPlay to send Spotify audio to RoomCurve instead. See
+  [librespot issue #1649](https://github.com/librespot-org/librespot/issues/1649).
 - **No sound after updating the app:** check `journalctl` for the user unit
   and `/var/lib/roomcurve/registro/`; rerun the playbook to restore managed
   files.
