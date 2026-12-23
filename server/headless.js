@@ -187,10 +187,12 @@ async function autoStart(ensureSink) {
   }
   for (let i = 0; i < 60 && !quitting && !camWanted; i++) {   // dopo l'accensione PulseAudio/PipeWire può metterci un po'
     const exe = mem ? camFind(pref) : null;
-    const r = await Pulse.virtual(true, log, channels);
+    // correzione spenta: la scheda virtuale serve ai ricevitori, ma non diventa quella predefinita (la musica finirebbe lì, muta).
+    // Se il sistema l'aveva tenuta come predefinita da prima, si torna alla scheda vera
+    const r = await Pulse.virtual(!!mem, log, channels);
     if (camWanted) return;
     if (r.ok) {
-      if (!mem) return;
+      if (!mem && r.out) { const s = await Pulse.sinks(); if (s.ok && s.def === 'roomcurve' && !camWanted) await Pulse.run('pactl', ['set-default-sink', r.out]); return; }
       if (exe) { log('[server] riparto da solo con l\'ultima correzione'); camStart(exe, mem.port); return; }
     }
     if (i === 0) log('[server] aspetto ' + (mem && !exe ? 'il programma camilladsp' : 'PulseAudio/PipeWire: ' + r.msg));
@@ -395,7 +397,7 @@ function makeHandlers() {
     'cam-pick': () => null,
     'cam-files': files => camFiles(files),
     'pulse-sinks': () => Pulse.sinks(),
-    'pulse-route': target => Pulse.route(target),
+    'pulse-route': (target, fix) => Pulse.route(target, fix === true),
     'cam-remember': o => memSave(o),
     'session-claim': id => claim(id),
     'pulse-virtual': (makeDefault, ch) => Pulse.virtual(makeDefault, log, ch),

@@ -28,6 +28,8 @@ CHUNK_BYTES = CHUNK_FRAMES * BYTES_PER_FRAME
 
 # IEC 61937 sync word Pa (0xF872) + Pb (0x4E1F) in little-endian S16_LE bytes.
 IEC61937_SYNC_LE = b"\x72\xf8\x1f\x4e"
+# Longest distance between two bursts: 6144 frames (E-AC-3); AC-3 uses 1536.
+SYNC_GAP_BYTES = 6144 * BYTES_PER_FRAME
 
 # RoomCurve's virtual sink is 8 channels in WAV/Pulse order:
 # FL FR FC LFE BL BR SL SR. AC-3 5.1 is placed in FL FR FC LFE and the side
@@ -43,6 +45,40 @@ SINK_LOG_SECONDS = 30.0
 
 def detect_mode(chunk: bytes) -> str:
     return "ac3" if IEC61937_SYNC_LE in chunk else "pcm"
+
+
+class ModeDetector:
+    """Tell coded audio from music across chunks.
+
+    An AC-3 burst comes every 1536 frames, so with 1024-frame chunks one chunk
+    in three has no sync word: "N chunks in a row" would never be reached.
+    Two sync words close to each other mean coded audio; a lone one is chance.
+    """
+
+    def __init__(self) -> None:
+        self.mode = "pcm"
+        self._tail = b""
+        self._pos = 0  # bytes received before the current chunk
+        self._last_sync: Optional[int] = None
+
+    def feed(self, chunk: bytes):
+        """Return (mode, hold). hold: a sync word was seen, wait before playing."""
+        data = self._tail + chunk
+        base = self._pos - len(self._tail)
+        i = data.find(IEC61937_SYNC_LE)
+        while i >= 0:
+            at = base + i
+            if self._last_sync is not None and at - self._last_sync <= SYNC_GAP_BYTES:
+                self.mode = "ac3"
+            self._last_sync = at
+            i = data.find(IEC61937_SYNC_LE, i + 1)
+        self._pos += len(chunk)
+        self._tail = data[-(len(IEC61937_SYNC_LE) - 1):]
+        quiet = None if self._last_sync is None else self._pos - self._last_sync
+        if self.mode == "ac3" and quiet > max(SYNC_GAP_BYTES, DEBOUNCE_CHUNKS * CHUNK_BYTES):
+            self.mode = "pcm"
+        hold = self.mode == "pcm" and quiet is not None and quiet <= SYNC_GAP_BYTES
+        return self.mode, hold
 
 
 def sink_available() -> bool:
@@ -156,8 +192,7 @@ def main() -> int:
     capture_proc = subprocess.Popen(capture_cmd, stdout=subprocess.PIPE)
 
     current_mode: Optional[str] = None
-    candidate_mode: Optional[str] = None
-    candidate_count = 0
+    detector = ModeDetector()
     decoder_proc: Optional[subprocess.Popen] = None
     decoder_retry_at = 0.0
     next_sink_log = 0.0
@@ -173,28 +208,19 @@ def main() -> int:
                 exit_code = 1
                 break
 
-            detected = detect_mode(chunk)
-            if current_mode is None:
-                current_mode = detected
-                log.info("Detected %s input", current_mode.upper())
-            elif detected != current_mode:
-                if detected == candidate_mode:
-                    candidate_count += 1
+            detected, hold = detector.feed(chunk)
+            if hold:
+                # Coded data may have just started: never play it as music.
+                chunk = bytes(CHUNK_BYTES)
+            if detected != current_mode:
+                if current_mode is None:
+                    log.info("Detected %s input", detected.upper())
                 else:
-                    candidate_mode = detected
-                    candidate_count = 1
-                if candidate_count >= DEBOUNCE_CHUNKS:
                     log.info("Input mode changed: %s -> %s", current_mode.upper(), detected.upper())
-                    stop_process(decoder_proc)
-                    decoder_proc = None
-                    current_mode = detected
-                    candidate_mode = None
-                    candidate_count = 0
-                    decoder_retry_at = 0.0
-            else:
-                candidate_mode = None
-                candidate_count = 0
-
+                stop_process(decoder_proc)
+                decoder_proc = None
+                current_mode = detected
+                decoder_retry_at = 0.0
             if decoder_proc is not None and decoder_proc.poll() is not None:
                 log.warning("ffmpeg %s exited with code %s; will retry", current_mode.upper(), decoder_proc.returncode)
                 stop_process(decoder_proc)
