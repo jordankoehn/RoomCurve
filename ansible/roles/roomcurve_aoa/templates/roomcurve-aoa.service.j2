@@ -1,0 +1,23 @@
+# Managed by Ansible.
+[Unit]
+Description=RoomCurve AOA USB gadget (Grom Wirelinq Android accessory)
+Documentation=file:///usr/local/bin/roomcurve-aoa
+DefaultDependencies=no
+Requires=sys-kernel-config.mount
+After=sys-kernel-config.mount local-fs.target
+Before=sysinit.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+ExecStartPre=/sbin/modprobe libcomposite
+ExecStartPre=/sbin/modprobe usb_f_fs
+ExecStartPre=/sbin/modprobe usb_f_uac1
+ExecStart=/usr/local/bin/roomcurve-aoa
+Restart=always
+RestartSec=2
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=sysinit.target

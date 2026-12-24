@@ -99,11 +99,11 @@ change `roomcurve_camilladsp_version`, update the checksum map for `amd64` and
 
 From the repository root, `npm run test:os` (or `node test/roomcurve-os.js`)
 checks the provisioning files.
-`ansible-lint ansible/site.yml ansible/receivers.yml` and
+`ansible-lint ansible/site.yml ansible/receivers.yml ansible/aoa.yml` and
 `--syntax-check` are also useful before opening a change. With `uvx`:
 
 ```bash
-uvx --from ansible-lint ansible-lint ansible/site.yml ansible/receivers.yml
+uvx --from ansible-lint ansible-lint ansible/site.yml ansible/receivers.yml ansible/aoa.yml
 uvx --from 'ansible-core>=2.19' ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --syntax-check
 ```
 
@@ -222,11 +222,44 @@ What each role installs:
   Some Spotify accounts cannot play through librespot because Spotify refuses
   the legacy audio key; see the troubleshooting entry below and
   [librespot issue #1649](https://github.com/librespot-org/librespot/issues/1649).
+- **AOA car audio sink (`ansible/aoa.yml`, role `roomcurve_aoa`)** — Separate
+  playbook, not a receiver: an output that turns the Pi into a USB audio source
+  for a car stereo through a Grom Wirelinq cable. Installs the root daemon
+  `roomcurve-aoa` and the system unit `roomcurve-aoa.service` (enabled in
+  `sysinit.target`, so the USB gadget is up a few seconds after boot). It
+  presents the USB-C OTG port (`/sys/class/udc/musb-hdrc.*`) as an Android
+  phone: a configfs gadget (`/sys/kernel/config/usb_gadget/roomcurve`, VID:PID
+  `18d1:4ee2`) with a FunctionFS interface that answers the Android Open
+  Accessory vendor requests (`GET_PROTOCOL` 51 → 2, `SEND_STRING` 52,
+  `SET_AUDIO_MODE` 58, `START` 53, HID 54–57). On `ACCESSORY_START` it
+  re-enumerates as an accessory (`18d1:2d04`, accessory + audio) with the
+  accessory bulk interface and a kernel UAC1 function as an audio source
+  (44.1 kHz, 16-bit stereo, device → host, `p_srate`/`p_chmask`), which
+  appears in PipeWire as the sink `roomcurve_aoa_gadget_sink`
+  (`alsa_output.platform-musb-hdrc.4.auto.stereo-fallback`). While the car host
+  is streaming from that audio interface the daemon moves CamillaDSP's
+  playback stream onto the gadget sink, so the car stereo plays the corrected
+  audio. The daemon logs to `/var/log/roomcurve-aoa.log` and the journal
+  (`journalctl -u roomcurve-aoa`). Needs an OTG-capable port with a UDC; on an
+  Orange Pi Zero 2W that is **USB0**, the USB-C port next to the antenna
+  connector — the other USB-C port (USB1) is host-only. If no host has
+  attached yet, the daemon briefly toggles `soft_connect` (an electrical
+  re-plug) every few seconds so the Grom sees the D+ attach again.
 
 All three receivers expose their service on the home network, so keep the
 server off the public internet. Bluetooth pairing has no PIN while pairing
 mode is on, which is convenient on a trusted home network but not suitable
 for shared networks.
+
+The AOA car audio sink is not a receiver and is not part of `receivers.yml`;
+install it with its own playbook:
+
+```bash
+ansible-playbook -i ansible/inventory/hosts.ini ansible/aoa.yml
+```
+
+It only talks to the USB host plugged into the OTG port (USB0), so it does not
+add a network service.
 
 BlueZ pairing and trust are separate. While pairing mode is on, the Just
 Works agent accepts pairing requests and a small
@@ -249,6 +282,8 @@ sudo journalctl _SYSTEMD_USER_UNIT=roomcurve-airplay.service -f
 sudo journalctl _SYSTEMD_UNIT=nqptp.service -f
 sudo journalctl _SYSTEMD_UNIT=bluealsa.service -f
 sudo journalctl _SYSTEMD_UNIT=roomcurve-bluetooth-pairing.service -f
+sudo journalctl -u roomcurve-aoa -f            # AOA gadget (car)
+cat /sys/class/udc/musb-hdrc.4.auto/state      # "not attached" until the car host enumerates
 ```
 
 If a receiver starts before RoomCurve has created its sink, start correction
@@ -310,6 +345,15 @@ in the web UI; the services reconnect or restart automatically.
   `Build and install` task output, then rerun `receivers.yml --tags airplay`.
   Verify the result with `/usr/local/bin/shairport-sync -V`; it should include
   `AirPlay2` and `pa`.
+- **AOA car audio sink: car still shows "Plug Android Device" / UDC state stays
+  `not attached`:** the car (Grom Wirelinq) has not issued a USB reset to the
+  Pi. Check that the cable is in the OTG port with a device controller (on an
+  Orange Pi Zero 2W: USB0, the USB-C port next to the antenna connector; USB1
+  is host-only and cannot act as a device). Check `systemctl status
+  roomcurve-aoa`, `/var/log/roomcurve-aoa.log` and `ls /sys/class/udc`.
+  A log line `SETUP type=0xc0 req=51` means the AOA handshake has started, and
+  `AOA START requested` the switch to accessory+audio mode. The display
+  message comes from the Grom, not from the Pi.
 - **Spotify receiver is not active:** verify network access to the Raspotify
   apt repository and Spotify, and check
   `journalctl _SYSTEMD_USER_UNIT=roomcurve-spotify.service -f`. The package's

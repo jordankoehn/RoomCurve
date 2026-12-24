@@ -9,6 +9,7 @@ const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
 
 const site = read('ansible', 'site.yml');
 const receiversPlay = read('ansible', 'receivers.yml');
+const aoaPlay = read('ansible', 'aoa.yml');
 const bluetoothTasks = read('ansible', 'roles', 'roomcurve_bluetooth', 'tasks', 'main.yml');
 const bluetoothUnit = read('ansible', 'roles', 'roomcurve_bluetooth', 'templates', 'roomcurve-bluetooth.service.j2');
 const bluetoothAlsa = read('ansible', 'roles', 'roomcurve_bluetooth', 'templates', 'roomcurve-pulse.conf.j2');
@@ -26,6 +27,10 @@ const userManagerUnit = read('ansible', 'roles', 'roomcurve_base', 'templates', 
 const userManagerDropin = read('ansible', 'roles', 'roomcurve_base', 'templates', 'user@.service.conf.j2');
 const audioTasks = read('ansible', 'roles', 'roomcurve_audio', 'tasks', 'main.yml');
 const camillaTasks = read('ansible', 'roles', 'roomcurve_camilladsp', 'tasks', 'main.yml');
+const aoaTasks = read('ansible', 'roles', 'roomcurve_aoa', 'tasks', 'main.yml');
+const aoaUnit = read('ansible', 'roles', 'roomcurve_aoa', 'templates', 'roomcurve-aoa.service.j2');
+const aoaDaemon = read('ansible', 'roles', 'roomcurve_aoa', 'files', 'roomcurve-aoa');
+const aoaDefaults = read('ansible', 'roles', 'roomcurve_aoa', 'defaults', 'main.yml');
 
 assert.match(site, /hosts: roomcurve_os/);
 for (const role of ['roomcurve_base', 'roomcurve_audio', 'roomcurve_camilladsp', 'roomcurve_server']) {
@@ -35,6 +40,9 @@ for (const role of ['roomcurve_base', 'roomcurve_audio', 'roomcurve_camilladsp',
 for (const [role, tag] of [['roomcurve_bluetooth', 'bluetooth'], ['roomcurve_airplay', 'airplay'], ['roomcurve_spotify', 'spotify']]) {
   assert.match(receiversPlay, new RegExp(`role: ${role}[\\s\\S]{0,80}tags: \\[${tag}\\]`), `receivers.yml includes ${role} under tag ${tag}`);
 }
+assert.match(aoaPlay, /role: roomcurve_aoa[\s\S]{0,80}tags: \[aoa\]/, 'aoa.yml includes roomcurve_aoa under tag aoa');
+assert.match(aoaPlay, /roomcurve-aoa\.service/, 'aoa.yml has the AOA gadget restart handler');
+assert.doesNotMatch(receiversPlay, /roomcurve_aoa/, 'the AOA output is not listed among the receivers');
 assert.doesNotMatch(site, /roomcurve_(bluetooth|airplay|spotify)/, 'site.yml does not enable receivers by default');
 assert.match(bluetoothTasks, /bluealsa-aplay|roomcurve-bluetooth\.service/);
 assert.match(bluetoothUnit, /bluealsa-aplay --pcm=\{\{ roomcurve_bluetooth_alsa_pcm \}\}/);
@@ -96,6 +104,17 @@ assert.match(audioTasks, /pipewire-pulse\.socket/);
 assert.match(audioTasks, /wireplumber\.service/);
 assert.match(camillaTasks, /camilladsp-linux-pulseaudio-/);
 assert.match(camillaTasks, /checksum: >-\s+sha256:/);
+assert.match(aoaTasks, /roomcurve-aoa\.service/);
+assert.match(aoaUnit, /Before=sysinit\.target/);
+assert.match(aoaUnit, /WantedBy=sysinit\.target/);
+assert.match(aoaUnit, /ExecStart=\/usr\/local\/bin\/roomcurve-aoa/);
+assert.match(aoaUnit, /modprobe usb_f_uac1/);
+assert.match(aoaDaemon, /ACCESSORY_GET_PROTOCOL = 51/);
+assert.match(aoaDaemon, /ACCESSORY_START = 53/);
+assert.match(aoaDaemon, /PID_ACCESSORY_AUDIO = 0x2D04/);
+assert.match(aoaDaemon, /p_chmask/);
+assert.match(aoaDaemon, /move-sink-input/);
+assert.match(aoaDefaults, /roomcurve_aoa_gadget_sink:/);
 
 // Bluetooth pairing mode is opt-in and toggled from the RoomCurve web UI only on
 // RoomCurve OS (ROOMCURVE_OS=1): timed (120 s) or always on (kept across restarts).

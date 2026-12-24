@@ -1,0 +1,17 @@
+---
+roomcurve_user: roomcurve
+roomcurve_aoa_log: /var/log/roomcurve-aoa.log
+# The UAC1 gadget audio interface is exposed as this PipeWire sink (the
+# WirePlumber profile for the gadget's ALSA card).  CamillaDSP's playback
+# stream is moved here while the car host is streaming audio from it.
+roomcurve_aoa_gadget_sink: alsa_output.platform-musb-hdrc.4.auto.stereo-fallback
+
+# RoomCurve AOA is an in-car receiver (Grom Wirelinq / Android Open Accessory):
+# it presents the USB-C OTG port as an Android phone, answers the AOA handshake
+# and re-enumerates as an accessory with a UAC1 audio source (44.1 kHz, 16-bit
+# stereo, device -> host).  Needs an OTG-capable USB port with a USB device
+# controller (UDC) and the libcomposite/usb_f_fs/usb_f_uac1 kernel modules.
+roomcurve_aoa_otg_modules:
+  - libcomposite
+  - usb_f_fs
+  - usb_f_uac1

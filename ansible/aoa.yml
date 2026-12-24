@@ -1,0 +1,22 @@
+---
+- name: Add the RoomCurve AOA car audio sink
+  hosts: roomcurve_os
+  become: true
+
+  roles:
+    - role: roomcurve_aoa
+      tags: [aoa]
+
+  handlers:
+    - name: Reload systemd for the AOA gadget
+      ansible.builtin.command:
+        cmd: systemctl daemon-reload
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Restart RoomCurve AOA gadget
+      ansible.builtin.systemd_service:
+        name: roomcurve-aoa.service
+        state: restarted
+      failed_when: false
+      when: not ansible_check_mode

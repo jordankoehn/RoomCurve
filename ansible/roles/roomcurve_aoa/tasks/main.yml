@@ -1,0 +1,73 @@
+---
+- name: Install the AOA gadget daemon
+  ansible.builtin.copy:
+    src: roomcurve-aoa
+    dest: /usr/local/bin/roomcurve-aoa
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart RoomCurve AOA gadget
+
+- name: Check for a USB device controller (OTG port)
+  ansible.builtin.find:
+    paths: /sys/class/udc
+    file_type: any
+    depth: 1
+  register: roomcurve_aoa_udc
+  changed_when: false
+
+- name: Check that the kernel has the configfs gadget functions
+  ansible.builtin.command:
+    cmd: /sbin/modprobe -n -a {{ roomcurve_aoa_otg_modules | join(' ') }}
+  register: roomcurve_aoa_modules_check
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Require a USB device controller and the gadget modules
+  ansible.builtin.assert:
+    that:
+      - roomcurve_aoa_udc.matched >= 1
+      - roomcurve_aoa_modules_check.rc == 0
+    fail_msg: >-
+      The AOA receiver needs a USB OTG port with a device controller
+      (/sys/class/udc/musb-hdrc.*) and the {{ roomcurve_aoa_otg_modules | join(', ') }}
+      kernel modules. On an Orange Pi Zero 2W the Gadget is on USB0, the USB-C
+      port next to the antenna connector (USB1 is host-only).
+    quiet: true
+  when: not ansible_check_mode
+
+- name: Install the AOA gadget system unit
+  ansible.builtin.template:
+    src: roomcurve-aoa.service.j2
+    dest: /etc/systemd/system/roomcurve-aoa.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd for the AOA gadget
+    - Restart RoomCurve AOA gadget
+
+- name: Reload systemd after installing the AOA gadget unit
+  ansible.builtin.command:
+    cmd: systemctl daemon-reload
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start the AOA gadget
+  ansible.builtin.systemd_service:
+    name: roomcurve-aoa.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Apply pending AOA gadget changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Check the AOA gadget service
+  ansible.builtin.command:
+    cmd: systemctl is-active roomcurve-aoa.service
+  register: roomcurve_aoa_state
+  changed_when: false
+  failed_when: roomcurve_aoa_state.rc != 0
+  when: not ansible_check_mode

@@ -1,0 +1,894 @@
+#!/usr/bin/env python3
+"""RoomCurve AOA (Android Open Accessory) gadget daemon.
+
+Presents the Orange Pi Zero 2W USB-C OTG port as an Android phone to the Grom
+Wirelinq car adapter.  Stage 1 enumerates a plain "Android device" (FunctionFS
+vendor interface).  The Grom host performs the AOA handshake (GET_PROTOCOL /
+SEND_STRING / SET_AUDIO_MODE / START); on START the gadget re-enumerates in
+accessory mode (VID 0x18D1, PID 0x2D00 accessory or 0x2D04 accessory+audio)
+with a USB Audio Class 1 source interface (44.1 kHz, 16-bit stereo, device ->
+host) plus the accessory bulk interface.
+
+While the audio interface is active, the daemon watches PipeWire and moves
+RoomCurve's CamillaDSP playback stream onto the gadget's sink so the car
+stereo plays the corrected audio.
+"""
+
+import ctypes
+import errno
+import json
+import os
+import select
+import signal
+import struct
+import subprocess
+import sys
+import time
+
+LOG_PATH = "/var/log/roomcurve-aoa.log"
+GADGET_DIR = "/sys/kernel/config/usb_gadget/roomcurve"
+FFS_DIR = "/dev/ffs-aoa"
+UDC_DIR = "/sys/class/udc"
+ROOMCURVE_USER = "roomcurve"
+ROOMCURVE_UID = 995
+PULSE_RUNTIME_DIR = "/run/user/%d" % ROOMCURVE_UID
+
+VID_ANDROID = 0x18D1
+PID_DEFAULT = 0x4EE2          # "Nexus/MTP" style Android device (not accessory)
+PID_ACCESSORY = 0x2D00        # AOA accessory
+PID_ACCESSORY_AUDIO = 0x2D04  # AOA accessory + audio
+
+# AOA control requests
+ACCESSORY_GET_PROTOCOL = 51
+ACCESSORY_SEND_STRING = 52
+ACCESSORY_START = 53
+ACCESSORY_REGISTER_HID = 54
+ACCESSORY_UNREGISTER_HID = 55
+ACCESSORY_SET_HID_REPORT_DESC = 56
+ACCESSORY_SEND_HID_EVENT = 57
+ACCESSORY_SET_AUDIO_MODE = 58
+
+# FunctionFS events (struct usb_functionfs_event is 12 bytes: 8 + type + 3 pad)
+EVENT_SIZE = 12
+FUNCTIONFS_BIND = 0
+FUNCTIONFS_UNBIND = 1
+FUNCTIONFS_ENABLE = 2
+FUNCTIONFS_DISABLE = 3
+FUNCTIONFS_SETUP = 4
+FUNCTIONFS_SUSPEND = 5
+FUNCTIONFS_RESUME = 6
+
+# FunctionFS descriptor flags
+FUNCTIONFS_HAS_FS_DESC = 1
+FUNCTIONFS_HAS_HS_DESC = 2
+FUNCTIONFS_ALL_CTRL_RECIP = 64
+FUNCTIONFS_CONFIG0_SETUP = 128
+
+# uaudio / ALSA names
+SAMPLE_RATE = 44100
+CHANNELS = 2
+UAC1_CARD_NAME = "UAC1Gadget"
+# PipeWire sink created for the UAC1 gadget card (WirePlumber profile name).
+GADGET_SINK = "alsa_output.platform-musb-hdrc.4.auto.stereo-fallback"
+
+# How long to wait with the UDC "not attached" before toggling the gadget
+# binding (a fresh D+ connect edge makes the Grom host enumerate again).
+RECONNECT_AFTER = 4.0
+# How often to check the PipeWire audio route once the gadget audio is active.
+ROUTE_POLL = 2.0
+
+try:
+    _libc = ctypes.CDLL("libc.so.6", use_errno=True)
+except OSError:
+    _libc = None
+
+
+def log(msg):
+    line = "%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
+    try:
+        with open(LOG_PATH, "a") as f:
+            f.write(line)
+    except OSError:
+        pass
+    try:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+# --------------------------------------------------------------------------
+# small fs / configfs helpers
+# --------------------------------------------------------------------------
+
+def w(path, value):
+    with open(path, "w") as f:
+        f.write(str(value) + "\n")
+
+
+def w0(path, value):
+    with open(path, "w") as f:
+        f.write(value)
+
+
+def r0(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
+# --------------------------------------------------------------------------
+# USB descriptors (FunctionFS)
+# --------------------------------------------------------------------------
+
+def _endpoint(addr, maxpacket, attrs=0x02, interval=0):
+    return struct.pack("<BBBBHB", 7, 0x05, addr, attrs, maxpacket, interval)
+
+
+def _interface(num, class_, subclass, protocol, num_ep):
+    return struct.pack("<BBBBBBBBB", 9, 0x04, num, 0, num_ep, class_, subclass,
+                       protocol, 0)
+
+
+def ffs_default_descs(hs):
+    """Stage 1: a plain Android phone default configuration (MTP interface,
+    class 6/1/1: bulk IN, bulk OUT, interrupt IN) -- what the Grom Wirelinq
+    expects to see before the AOA handshake."""
+    maxpacket = 512 if hs else 64
+    iface = _interface(0, 0x06, 0x01, 0x01, 3)
+    ep_in = _endpoint(0x81, maxpacket)
+    ep_out = _endpoint(0x02, maxpacket)
+    ep_int = _endpoint(0x83, maxpacket if hs else 28, 0x03, 6 if hs else 10)
+    return iface + ep_in + ep_out + ep_int
+
+
+def ffs_accessory_descs(hs):
+    """Stage 2: accessory (vendor-specific) bulk interface, AOA style."""
+    maxpacket = 512 if hs else 64
+    iface = _interface(0, 0xFF, 0x00, 0x00, 2)
+    ep_in = _endpoint(0x81, maxpacket)
+    ep_out = _endpoint(0x02, maxpacket)
+    return iface + ep_in + ep_out
+
+
+def ffs_descriptors_blob(stage=1):
+    if stage == 2:
+        fs = ffs_accessory_descs(False)
+        hs = ffs_accessory_descs(True)
+        count = 3
+    else:
+        fs = ffs_default_descs(False)
+        hs = ffs_default_descs(True)
+        count = 4
+    flags = (FUNCTIONFS_HAS_FS_DESC | FUNCTIONFS_HAS_HS_DESC |
+             FUNCTIONFS_ALL_CTRL_RECIP | FUNCTIONFS_CONFIG0_SETUP)
+    # FunctionFS v2 header: magic, length, flags, fs_count, hs_count
+    hdr = struct.pack("<IIIII", 3, 20 + len(fs) + len(hs), flags,
+                      count, count)
+    return hdr + fs + hs
+
+
+def ffs_strings_blob():
+    # No strings needed by the FFS function itself, but the kernel expects a
+    # valid (possibly empty) strings block: magic, length, str_count, lang_count
+    return struct.pack("<IIII", 2, 16, 0, 0)
+
+
+# --------------------------------------------------------------------------
+# configfs gadget builder
+# --------------------------------------------------------------------------
+
+def umount_ffs():
+    subprocess.run(["umount", FFS_DIR], check=False,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def clean_gadget():
+    """Tear down the gadget completely (idempotent)."""
+    udc = GADGET_DIR + "/UDC"
+    if os.path.exists(udc):
+        try:
+            w0(udc, "\n")
+        except OSError:
+            pass
+    if os.path.ismount(FFS_DIR):
+        try:
+            umount_ffs()
+        except OSError:
+            pass
+    if not os.path.isdir(GADGET_DIR):
+        return
+    configs = os.path.join(GADGET_DIR, "configs")
+    if os.path.isdir(configs):
+        for cfg in os.listdir(configs):
+            cd = os.path.join(configs, cfg)
+            for entry in os.listdir(cd):
+                p = os.path.join(cd, entry)
+                if os.path.islink(p):
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+            sd = os.path.join(cd, "strings")
+            if os.path.isdir(sd):
+                for lang in os.listdir(sd):
+                    try:
+                        os.rmdir(os.path.join(sd, lang))
+                    except OSError:
+                        pass
+                try:
+                    os.rmdir(sd)
+                except OSError:
+                    pass
+            try:
+                os.rmdir(cd)
+            except OSError:
+                pass
+        try:
+            os.rmdir(configs)
+        except OSError:
+            pass
+    funcs = os.path.join(GADGET_DIR, "functions")
+    if os.path.isdir(funcs):
+        for fn in os.listdir(funcs):
+            try:
+                os.rmdir(os.path.join(funcs, fn))
+            except OSError:
+                pass
+        try:
+            os.rmdir(funcs)
+        except OSError:
+            pass
+    sd = os.path.join(GADGET_DIR, "strings")
+    if os.path.isdir(sd):
+        for lang in os.listdir(sd):
+            try:
+                os.rmdir(os.path.join(sd, lang))
+            except OSError:
+                pass
+        try:
+            os.rmdir(sd)
+        except OSError:
+            pass
+    try:
+        os.rmdir(GADGET_DIR)
+    except OSError:
+        pass
+
+
+def find_udc():
+    if os.path.isdir(UDC_DIR):
+        names = sorted(os.listdir(UDC_DIR))
+        # prefer the MUSB OTG controller on the USB-C port
+        for n in names:
+            if n.startswith("musb"):
+                return n
+        if names:
+            return names[0]
+    return None
+
+
+def udc_state(udc):
+    try:
+        return r0(UDC_DIR + "/" + udc + "/state")
+    except OSError:
+        return "unknown"
+
+
+def make_gadget():
+    os.makedirs(GADGET_DIR, exist_ok=True)
+    w(GADGET_DIR + "/idVendor", "0x%04x" % VID_ANDROID)
+    w(GADGET_DIR + "/bcdUSB", "0x0200")
+    w(GADGET_DIR + "/bcdDevice", "0x0223")
+    w(GADGET_DIR + "/bDeviceClass", "0")
+    w(GADGET_DIR + "/bDeviceSubClass", "0")
+    w(GADGET_DIR + "/bDeviceProtocol", "0")
+    w(GADGET_DIR + "/bMaxPacketSize0", "64")
+    os.makedirs(GADGET_DIR + "/strings/0x409", exist_ok=True)
+    w0(GADGET_DIR + "/strings/0x409/serialnumber", "roomcurve0001")
+    w0(GADGET_DIR + "/strings/0x409/manufacturer", "RoomCurve")
+    w0(GADGET_DIR + "/strings/0x409/product", "RoomCurve car audio")
+    cfg = GADGET_DIR + "/configs/c.1"
+    os.makedirs(cfg + "/strings/0x409", exist_ok=True)
+    w0(cfg + "/strings/0x409/configuration", "AOA")
+    w(cfg + "/MaxPower", 250)
+
+
+def make_ffs_func(name="aoa"):
+    path = os.path.join(GADGET_DIR, "functions", "ffs." + name)
+    os.makedirs(path, exist_ok=True)
+    return path
+
+
+def link_func(cfg_name, func_path):
+    link = os.path.join(GADGET_DIR, "configs", cfg_name,
+                        os.path.basename(func_path))
+    if not os.path.islink(link):
+        os.symlink(func_path, link)
+
+
+def prepare_uac1_source(func_name="audio"):
+    """Create a UAC1 function that presents a 44.1 kHz 16-bit stereo audio
+    source (device -> host) as a microphone-like input.  p_* is the stream the
+    gadget plays into the host's IN endpoint; c_* (host -> gadget) disabled."""
+    name = os.path.join(GADGET_DIR, "functions", "uac1." + func_name)
+    os.makedirs(name, exist_ok=True)
+    w(name + "/p_chmask", "3")
+    w(name + "/p_srate", str(SAMPLE_RATE))
+    w(name + "/p_ssize", "2")
+    w(name + "/p_mute_present", "0")
+    w(name + "/p_volume_present", "0")
+    w(name + "/c_chmask", "0")
+    w(name + "/c_srate", str(SAMPLE_RATE))
+    w(name + "/c_ssize", "2")
+    w(name + "/req_number", "16")
+    return name
+
+
+def mount_ffs():
+    os.makedirs(FFS_DIR, exist_ok=True)
+    # The mount source is the FunctionFS device name (function instance "aoa")
+    r = subprocess.run(["mount", "-t", "functionfs", "aoa", FFS_DIR],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if r.returncode != 0:
+        raise OSError("mount functionfs failed: %s" %
+                      r.stderr.decode(errors="replace").strip())
+    if not os.path.exists(FFS_DIR + "/ep0"):
+        raise OSError("functionfs mounted but no ep0")
+
+
+def write_ffs_descriptors(ep0fd, stage=1):
+    blob = ffs_descriptors_blob(stage)
+    os.write(ep0fd, blob)
+    os.write(ep0fd, ffs_strings_blob())
+
+
+# --------------------------------------------------------------------------
+# PipeWire / RoomCurve helpers (run as the roomcurve user)
+# --------------------------------------------------------------------------
+
+def run_as_roomcurve(cmd, timeout=5):
+    env = dict(os.environ)
+    env["XDG_RUNTIME_DIR"] = PULSE_RUNTIME_DIR
+    env["PULSE_SERVER"] = "unix:" + PULSE_RUNTIME_DIR + "/pulse/native"
+    full = ["runuser", "-u", ROOMCURVE_USER, "--"] + cmd
+    try:
+        r = subprocess.run(full, env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=timeout)
+        return r.returncode, r.stdout.decode(errors="replace"), \
+            r.stderr.decode(errors="replace")
+    except Exception as e:
+        return -1, "", str(e)
+
+
+def pulse_sinks():
+    """Return {name: (index, state)} of current Pulse/PipeWire sinks."""
+    rc, out, _ = run_as_roomcurve(["pactl", "list", "short", "sinks"])
+    sinks = {}
+    if rc != 0:
+        return sinks
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            sinks[parts[1]] = int(parts[0])
+    return sinks
+
+
+def find_gadget_card():
+    """Return the ALSA card number of the UAC1 gadget (by card name)."""
+    try:
+        with open("/proc/asound/cards") as f:
+            text = f.read()
+    except OSError:
+        return None
+    for line in text.splitlines():
+        if UAC1_CARD_NAME in line or "UAC1_Gadget" in line:
+            parts = line.split()
+            if parts and parts[0].isdigit():
+                return int(parts[0])
+    return None
+
+
+def host_consuming(card):
+    """True when the USB host has enabled the UAC1 isochronous IN endpoint
+    (it set alternate setting 1 on the audio streaming interface).  Until
+    then writes to the gadget playback PCM fail with EIO."""
+    try:
+        with open("/dev/zero", "rb") as z:
+            r = subprocess.run(
+                ["timeout", "0.7", "aplay", "-q", "-D", "hw:%d,0" % card,
+                 "-t", "raw", "-f", "S16_LE", "-r", str(SAMPLE_RATE),
+                 "-c", str(CHANNELS)],
+                stdin=z, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    # timeout kills aplay (124) when it keeps playing: the host is consuming.
+    return r.returncode == 124
+
+
+def camilla_sink_inputs():
+    """Return list of dicts for CamillaDSP's playback streams."""
+    rc, out, _ = run_as_roomcurve(["pactl", "list", "sink-inputs"])
+    if rc != 0:
+        return []
+    streams = []
+    for block in out.split("Sink Input #")[1:]:
+        lines = block.splitlines()
+        try:
+            idx = int(lines[0].strip())
+        except ValueError:
+            continue
+        sink = None
+        app = ""
+        target = ""
+        for line in lines[1:]:
+            s = line.strip()
+            if s.startswith("Sink:"):
+                try:
+                    sink = int(s.split(":", 1)[1].strip())
+                except ValueError:
+                    pass
+            elif s.startswith("application.name ="):
+                app = s.split("=", 1)[1].strip().strip('"')
+            elif s.startswith("target.object ="):
+                target = s.split("=", 1)[1].strip().strip('"')
+        if "camilladsp" in app.lower() or "camilla" in app.lower():
+            streams.append({"id": idx, "sink": sink, "target": target})
+    return streams
+
+
+# --------------------------------------------------------------------------
+# The daemon
+# --------------------------------------------------------------------------
+
+class AoaDaemon:
+    def __init__(self):
+        self.stop = False
+        self.strings = {}
+        self.audio_mode = 0
+        self.start_requested = False
+        self.stage = 1
+        self.ep0 = None
+        self.ep_in = None
+        self.ep_out = None
+        self.hids = {}
+        self.udc = None
+        self.bound_at = 0.0
+        self.last_reconnect = 0.0
+        self.last_route_check = 0.0
+        self.route_ok = False
+
+    # ---------------- stage builders ----------------
+
+    def build_stage1(self):
+        log("building stage 1 gadget (default Android device)")
+        clean_gadget()
+        make_gadget()
+        w(GADGET_DIR + "/idProduct", "0x%04x" % PID_DEFAULT)
+        link_func("c.1", make_ffs_func("aoa"))
+        self.stage = 1
+
+    def build_stage2(self):
+        pid = PID_ACCESSORY_AUDIO if self.audio_mode else PID_ACCESSORY
+        log("building stage 2 gadget (accessory, pid 0x%04x, audio=%d)" %
+            (pid, self.audio_mode))
+        clean_gadget()
+        make_gadget()
+        w(GADGET_DIR + "/idProduct", "0x%04x" % pid)
+        # Accessory interface first (interface 0), like Android phones do.
+        link_func("c.1", make_ffs_func("aoa"))
+        if self.audio_mode:
+            link_func("c.1", prepare_uac1_source("audio"))
+        self.stage = 2
+
+    # ---------------- FunctionFS lifecycle ----------------
+
+    def open_ffs(self):
+        mount_ffs()
+        fd = os.open(FFS_DIR + "/ep0", os.O_RDWR)
+        write_ffs_descriptors(fd, self.stage)
+        self.ep0 = fd
+        log("opened %s/ep0 and wrote stage %d descriptors" %
+            (FFS_DIR, self.stage))
+
+    def open_eps(self):
+        # ep1 = bulk IN (device -> host), ep2 = bulk OUT (host -> device)
+        try:
+            self.ep_in = os.open(FFS_DIR + "/ep1", os.O_RDWR | os.O_NONBLOCK)
+            self.ep_out = os.open(FFS_DIR + "/ep2", os.O_RDWR | os.O_NONBLOCK)
+            log("opened ffs bulk endpoints ep1 (IN) and ep2 (OUT)")
+        except OSError as e:
+            log("open bulk endpoints failed: %s" % e)
+
+    def close_ffs(self):
+        for attr in ("ep_in", "ep_out", "ep0"):
+            fd = getattr(self, attr)
+            if fd is not None:
+                try:
+                    os.close(fd)
+                except OSError:
+                    pass
+                setattr(self, attr, None)
+        if os.path.ismount(FFS_DIR):
+            umount_ffs()
+
+    def bind(self):
+        """Build the gadget for the current stage and bind it."""
+        if self.stage == 1:
+            self.build_stage1()
+        else:
+            self.build_stage2()
+        self.udc = find_udc()
+        if not self.udc:
+            raise OSError("no USB device controller found")
+        self.open_ffs()
+        w0(GADGET_DIR + "/UDC", self.udc + "\n")
+        self.bound_at = time.time()
+        log("bound UDC %s" % self.udc)
+
+    def unbind_udc(self):
+        try:
+            w0(GADGET_DIR + "/UDC", "\n")
+        except OSError as e:
+            log("unbind UDC: %s" % e)
+
+    # ---------------- EP0 setup handling ----------------
+
+    def handle_setup(self, bmRequestType, bRequest, wValue, wIndex, wLength):
+        log("SETUP type=0x%02x req=%d value=0x%04x index=0x%04x len=%d" %
+            (bmRequestType, bRequest, wValue, wIndex, wLength))
+        is_in = bool(bmRequestType & 0x80)
+        req_type = bmRequestType & 0x60
+        recip = bmRequestType & 0x1F
+        if req_type == 0x40 and recip == 0:  # vendor, device (AOA)
+            self._handle_vendor(bRequest, wValue, wIndex, wLength, is_in)
+        elif is_in:
+            if wLength:
+                self._ep0_write(b"\x00" * wLength)
+            else:
+                self._ack_out_zero()
+        else:
+            if wLength:
+                self._drain_out(wLength)
+            else:
+                self._ack_out_zero()
+
+    def _handle_vendor(self, bRequest, wValue, wIndex, wLength, is_in):
+        if is_in and bRequest == ACCESSORY_GET_PROTOCOL:
+            # A new session: clear leftover state, like Android's f_accessory.
+            self.strings = {}
+            self.audio_mode = 0
+            self.start_requested = False
+            self._ep0_write(struct.pack("<H", 2))
+            log("AOA GET_PROTOCOL -> version 2")
+            return
+
+        if not is_in and bRequest == ACCESSORY_SEND_STRING:
+            data = self._drain_out(wLength) if wLength else b""
+            self.strings[wIndex] = data.rstrip(b"\x00").decode(errors="replace")
+            self._ack_out_zero()
+            log("AOA SEND_STRING[%d] = %r" % (wIndex, self.strings[wIndex]))
+            return
+
+        if not is_in and bRequest == ACCESSORY_SET_AUDIO_MODE:
+            if wLength:
+                self._drain_out(wLength)
+            else:
+                self._ack_out_zero()
+            self.audio_mode = wValue
+            log("AOA SET_AUDIO_MODE %d" % wValue)
+            return
+
+        if not is_in and bRequest == ACCESSORY_START:
+            if wLength:
+                self._drain_out(wLength)
+            else:
+                self._ack_out_zero()
+            self.start_requested = True
+            log("AOA START requested (audio_mode=%d strings=%r)" %
+                (self.audio_mode, self.strings))
+            return
+
+        if not is_in and bRequest == ACCESSORY_REGISTER_HID:
+            self.hids[wValue] = {"len": wIndex, "desc": b""}
+            if wLength:
+                self._drain_out(wLength)
+            else:
+                self._ack_out_zero()
+            log("AOA REGISTER_HID id=%d len=%d" % (wValue, wIndex))
+            return
+
+        if not is_in and bRequest == ACCESSORY_UNREGISTER_HID:
+            self.hids.pop(wValue, None)
+            if wLength:
+                self._drain_out(wLength)
+            else:
+                self._ack_out_zero()
+            log("AOA UNREGISTER_HID id=%d" % wValue)
+            return
+
+        if not is_in and bRequest == ACCESSORY_SET_HID_REPORT_DESC:
+            data = self._drain_out(wLength) if wLength else b""
+            hid = self.hids.setdefault(wValue, {"len": 0, "desc": b""})
+            hid["desc"] += data
+            self._ack_out_zero()
+            log("AOA SET_HID_REPORT_DESC id=%d offset=%d len=%d" %
+                (wValue, wIndex, wLength))
+            return
+
+        if not is_in and bRequest == ACCESSORY_SEND_HID_EVENT:
+            data = self._drain_out(wLength) if wLength else b""
+            self._ack_out_zero()
+            log("AOA SEND_HID_EVENT id=%d data=%s" % (wValue, data.hex()))
+            return
+
+        log("unknown vendor request %d (%s)" %
+            (bRequest, "IN" if is_in else "OUT"))
+        if is_in:
+            if wLength:
+                self._ep0_write(b"\x00" * wLength)
+            else:
+                self._ack_out_zero()
+        elif wLength:
+            self._drain_out(wLength)
+        else:
+            self._ack_out_zero()
+
+    def _ep0_write(self, data):
+        try:
+            os.write(self.ep0, data)
+        except OSError as e:
+            log("ep0 write failed: %s" % e)
+
+    def _drain_out(self, wLength):
+        """Read an OUT data stage (completing the transfer). Returns data."""
+        chunks = []
+        remaining = wLength
+        while remaining > 0:
+            try:
+                data = os.read(self.ep0, remaining)
+            except OSError as e:
+                if e.errno in (errno.EINTR, errno.EAGAIN):
+                    continue
+                log("ep0 read failed: %s" % e)
+                return b"".join(chunks)
+            if not data:
+                break
+            chunks.append(data)
+            remaining -= len(data)
+        return b"".join(chunks)
+
+    def _ack_out_zero(self):
+        """Acknowledge a zero-length OUT setup (delayed status)."""
+        # A zero-length ep0 read() completes the status stage of a zero-length
+        # OUT setup.  os.read(fd, 0) never issues the syscall, so use libc.
+        if _libc is None:
+            return
+        ctypes.set_errno(0)
+        r = _libc.read(self.ep0, None, 0)
+        if r < 0:
+            err = ctypes.get_errno()
+            if err not in (errno.EAGAIN, errno.EINTR):
+                log("ep0 zero ack failed: %s" % os.strerror(err))
+
+    # ---------------- bulk endpoint ----------------
+
+    def read_bulk_out(self):
+        try:
+            data = os.read(self.ep_out, 4096)
+        except OSError as e:
+            if e.errno in (errno.EAGAIN, errno.EINTR):
+                return
+            log("bulk OUT read failed: %s" % e)
+            return
+        if data:
+            log("bulk OUT %d bytes: %s" % (len(data), data[:256].hex()))
+
+    # ---------------- stage switch ----------------
+
+    def handle_start(self):
+        log("ACCESSORY_START: switching gadget to accessory mode")
+        self.route_ok = False
+        self.close_ffs()
+        time.sleep(0.3)
+        self.stage = 2
+        self.bind()
+        if self.ep0 is not None:
+            self.open_eps()
+
+    # ---------------- host activity / reconnect watchdog ----------------
+
+    def toggle_connect(self):
+        """Re-emit the D+ connect edge (like re-plugging the cable)."""
+        sc = UDC_DIR + "/" + self.udc + "/soft_connect"
+        try:
+            w0(sc, "disconnect")
+            time.sleep(0.25)
+            w0(sc, "connect")
+            return True
+        except OSError as e:
+            log("soft_connect toggle failed (%s); rebinding UDC" % e)
+        self.unbind_udc()
+        time.sleep(0.25)
+        try:
+            w0(GADGET_DIR + "/UDC", self.udc + "\n")
+            return True
+        except OSError as e:
+            log("rebind UDC failed: %s" % e)
+            return False
+
+    def check_host(self):
+        """If nobody is attached, toggle the connect now and then so the host
+        sees a fresh connect event and enumerates again."""
+        now = time.time()
+        if now - self.bound_at < RECONNECT_AFTER:
+            return
+        if now - self.last_reconnect < RECONNECT_AFTER:
+            return
+        st = udc_state(self.udc)
+        if st == "not attached":
+            log("host not attached (state=%s): toggling connect to "
+                "re-emit the attach" % st)
+            self.last_reconnect = now
+            if self.toggle_connect():
+                self.bound_at = time.time()
+
+    # ---------------- PipeWire audio route ----------------
+
+    def check_route(self):
+        """While the host streams audio from the gadget, make sure RoomCurve's
+        CamillaDSP playback stream goes to the gadget's PipeWire sink."""
+        now = time.time()
+        if now - self.last_route_check < ROUTE_POLL:
+            return
+        self.last_route_check = now
+        if self.stage != 2 or not self.audio_mode:
+            return
+        sinks = pulse_sinks()
+        gidx = sinks.get(GADGET_SINK)
+        if gidx is None:
+            if self.route_ok:
+                log("gadget sink %s gone from PipeWire" % GADGET_SINK)
+                self.route_ok = False
+            return
+        streams = camilla_sink_inputs()
+        attached = [s for s in streams if s["sink"] == gidx]
+        if attached:
+            if not self.route_ok:
+                self.route_ok = True
+                log("CamillaDSP stream is on gadget sink %d" % gidx)
+            for s in streams:
+                if s["sink"] != gidx:
+                    log("moving extra CamillaDSP stream %d to gadget sink %d"
+                        % (s["id"], gidx))
+                    run_as_roomcurve(["pactl", "move-sink-input", str(s["id"]),
+                                      str(gidx)])
+            return
+        if not streams:
+            return
+        if udc_state(self.udc) != "configured":
+            return
+        card = find_gadget_card()
+        if card is None:
+            return
+        if not host_consuming(card):
+            log("host has not enabled the UAC1 stream yet (card %d)" % card)
+            return
+        for s in streams:
+            log("host is streaming: moving CamillaDSP stream sink-input %d "
+                "(sink %s) to gadget sink %d" % (s["id"], s["sink"], gidx))
+            rc, out, err = run_as_roomcurve(
+                ["pactl", "move-sink-input", str(s["id"]), str(gidx)])
+            if rc != 0:
+                log("move-sink-input failed: %s %s" % (out.strip(),
+                                                       err.strip()))
+
+    # ---------------- main event loop ----------------
+
+    def run(self):
+        self.bind()
+        while not self.stop:
+            fds = [self.ep0]
+            if self.ep_in is not None:
+                fds.append(self.ep_in)
+            if self.ep_out is not None:
+                fds.append(self.ep_out)
+            try:
+                r, _, _ = select.select(fds, [], [], 0.5)
+            except OSError as e:
+                if e.errno == errno.EINTR:
+                    continue
+                log("select failed: %s" % e)
+                break
+            if self.ep0 in r:
+                if not self.handle_ep0_events():
+                    # ep0 closed/error: rebuild the gadget for this stage
+                    log("ep0 event read failed; rebuilding gadget")
+                    if not self.rebuild():
+                        break
+                    continue
+            if self.ep_out is not None and self.ep_out in r:
+                self.read_bulk_out()
+            if self.start_requested:
+                self.start_requested = False
+                self.handle_start()
+                continue
+            self.check_host()
+            self.check_route()
+
+    def rebuild(self):
+        """Recreate the gadget for the current stage after an ep0 failure."""
+        try:
+            self.close_ffs()
+            self.bind()
+            if self.stage == 2:
+                self.open_eps()
+            return True
+        except Exception as e:
+            log("rebuild failed: %s" % e)
+            time.sleep(1.0)
+            return False
+
+    def handle_ep0_events(self):
+        try:
+            events = os.read(self.ep0, EVENT_SIZE * 16)
+        except OSError as e:
+            if e.errno == errno.EINTR:
+                return True
+            log("ep0 read events failed: %s" % e)
+            return False
+        if not events:
+            return False
+        for off in range(0, len(events) - (len(events) % EVENT_SIZE),
+                         EVENT_SIZE):
+            ev = events[off:off + EVENT_SIZE]
+            bm, bReq, wVal, wIdx, wLen = struct.unpack("<BBHHH", ev[0:8])
+            etype = ev[8]
+            if etype == FUNCTIONFS_SETUP:
+                self.handle_setup(bm, bReq, wVal, wIdx, wLen)
+            elif etype == FUNCTIONFS_ENABLE:
+                log("FUNCTIONFS_ENABLE")
+            elif etype == FUNCTIONFS_DISABLE:
+                log("FUNCTIONFS_DISABLE")
+            elif etype == FUNCTIONFS_BIND:
+                log("FUNCTIONFS_BIND")
+            elif etype == FUNCTIONFS_UNBIND:
+                log("FUNCTIONFS_UNBIND")
+            elif etype == FUNCTIONFS_SUSPEND:
+                log("FUNCTIONFS_SUSPEND")
+            elif etype == FUNCTIONFS_RESUME:
+                log("FUNCTIONFS_RESUME")
+            else:
+                log("unknown ffs event %d" % etype)
+        return True
+
+
+def main():
+    daemon = AoaDaemon()
+
+    def on_signal(signum, frame):
+        daemon.stop = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    log("roomcurve-aoa starting (pid %d)" % os.getpid())
+    try:
+        while not daemon.stop:
+            try:
+                daemon.run()
+            except OSError as e:
+                log("run error: %s; retrying" % e)
+                time.sleep(2.0)
+    except Exception as e:
+        log("fatal: %s" % e)
+        raise
+    finally:
+        try:
+            daemon.close_ffs()
+        except Exception as e:
+            log("close_ffs: %s" % e)
+        clean_gadget()
+        log("roomcurve-aoa stopped")
+
+
+if __name__ == "__main__":
+    main()
