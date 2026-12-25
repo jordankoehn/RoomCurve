@@ -86,7 +86,7 @@ function broadcast(ch, v) {
    Every page keeps its own copy of the settings: only the last opened page is in control, the others cannot write. */
 let active = null;
 const wsOpen = new Map();   // collegamenti a CamillaDSP di ogni pagina / CamillaDSP links of each page
-const WRITE = new Set(['cfg-save', 'cfg-backup', 'blob-save', 'cam-start', 'cam-stop', 'cam-files', 'cam-remember', 'pulse-virtual', 'set-lang', 'quit', 'bluetooth-pairing']);
+const WRITE = new Set(['cfg-save', 'cfg-backup', 'blob-save', 'cam-start', 'cam-stop', 'cam-files', 'cam-remember', 'pulse-virtual', 'set-lang', 'quit', 'bluetooth-pairing', 'youtube-pairing-refresh']);
 const cleanId = v => String(v || '').replace(/[^\w-]/g, '').slice(0, 40);
 const allowed = id => !active || id === active;
 function claim(id) {
@@ -448,11 +448,54 @@ async function bluetoothPairing(mode) {
   return st;
 }
 
+/* ---------- ricevitore YouTube / YouTube Music (codice di abbinamento) / YouTube receiver (pairing code) ----------
+   Il file youtube-pairing.js esiste solo se il ruolo Ansible roomcurve_youtube lo
+   ha installato: senza il ricevitore l'API risponde unavailable. Fuori da RoomCurve
+   OS (ROOMCURVE_OS!=1) il riquadro e l'API non sono disponibili, come per il
+   Bluetooth.
+   youtube-pairing.js is only present when the Ansible role roomcurve_youtube
+   installed it; otherwise the API reports unavailable. Outside RoomCurve OS
+   (ROOMCURVE_OS!=1) the panel and API are unavailable, as for Bluetooth. */
+let ytPairing = null;
+function youtubePairingModule() {
+  try { return require('./youtube-pairing.js'); } catch (e) { return null; }
+}
+function ytPairingOff(error) {
+  return { available: false, error, status: () => ({ ok: false, error }), refresh: async () => ({ ok: false, error }), stop: async () => {} };
+}
+function ytPairingService() {
+  // Fuori da RoomCurve OS non si carica nulla: niente sessione, niente moduli.
+  // Outside RoomCurve OS nothing is loaded: no session, no modules.
+  if (!isRoomcurveOs()) return ytPairingOff('ricevitore YouTube non disponibile (solo RoomCurve OS)');
+  if (ytPairing) return ytPairing;
+  const mod = youtubePairingModule();
+  ytPairing = mod ? mod.createPairingService(userDir(), log) : ytPairingOff('ricevitore YouTube non installato');
+  return ytPairing;
+}
+function ytPairingStatus() {
+  // Il ricevitore opzionale (servizio roomcurve-youtube) scrive il suo stato in youtube/state.json.
+  const svc = ytPairingService();
+  if (!svc.available) return { ...svc.status(), available: false, receiver: null };
+  let state = null;
+  try { state = JSON.parse(fs.readFileSync(path.join(userDir(), 'youtube', 'state.json'), 'utf8')); } catch (e) {}
+  const r = svc.status();
+  return { ...r, available: true, receiver: state };
+}
+async function ytPairingRefresh() {
+  const svc = ytPairingService();
+  if (!svc.available) return svc.status();
+  const r = await svc.refresh('RoomCurve');
+  broadcast('youtube', { type: 'pairing', ...r });
+  return r;
+}
+
 /* ---------- API per il browser / browser API ---------- */
 function makeHandlers() {
   return {
     'bluetooth-status': () => bluetoothStatus(),
     'bluetooth-pairing': mode => bluetoothPairing(mode),
+    'youtube-pairing': () => ytPairingStatus(),
+    'youtube-pairing-refresh': () => ytPairingRefresh(),
     'engine-cmd': () => false,
     'cfg-load': () => cfgLoad(),
     'cfg-save': s => cfgSave(s),
@@ -678,11 +721,15 @@ function startHeadless(opts) {
       }, 2000);
       if (btT.unref) btT.unref();
     }
+    // Solo su RoomCurve OS: il servizio roomcurve-youtube aggiorna lo stato e il frontend lo segue.
+    const ytState = path.join(userDir(), 'youtube', 'state.json');
+    const ytWatch = isRoomcurveOs() ? () => broadcast('youtube', { type: 'state' }) : null;
+    if (ytWatch) { try { fs.watchFile(ytState, { interval: 2000 }, ytWatch); } catch (e) {} }
     for (const ip of ips) log('[server] apri http://' + ip + ':' + p + '/?k=CODICE');   // il codice non si scrive nel registro / never log the code
     return {
       port: p, key, ips,
       server: srv,
-      close: async () => { quitting = true; camStop(); for (const r of [...clients]) { try { r.end(); } catch (e) {} } clients.clear(); await srv.close(); }
+      close: async () => { quitting = true; camStop(); if (ytWatch) { try { fs.unwatchFile(ytState, ytWatch); } catch (e) {} } if (ytPairing) { try { await ytPairing.stop(); } catch (e) {} } for (const r of [...clients]) { try { r.end(); } catch (e) {} } clients.clear(); await srv.close(); }
     };
   });
 }

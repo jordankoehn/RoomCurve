@@ -61,6 +61,8 @@
       tags: [airplay]
     - role: roomcurve_spotify
       tags: [spotify]
+    - role: roomcurve_youtube
+      tags: [youtube]
 
   handlers:
     - name: Reload RoomCurve user manager
@@ -88,6 +90,30 @@
     - name: Restart RoomCurve Spotify receiver
       ansible.builtin.command:
         cmd: systemctl --user restart roomcurve-spotify.service
+      become: true
+      become_user: "{{ roomcurve_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+        HOME: "{{ roomcurve_home }}"
+      changed_when: true
+      when: not ansible_check_mode
+
+    - name: Restart RoomCurve YouTube receiver
+      ansible.builtin.command:
+        cmd: systemctl --user restart roomcurve-youtube.service
+      become: true
+      become_user: "{{ roomcurve_user }}"
+      environment:
+        XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+        HOME: "{{ roomcurve_home }}"
+      changed_when: true
+      when: not ansible_check_mode
+
+    # The YouTube role installs the pairing dependency tree into the server
+    # directory, so the server must pick it up (same handler as site.yml).
+    - name: Restart RoomCurve Server
+      ansible.builtin.command:
+        cmd: systemctl --user restart roomcurve-server.service
       become: true
       become_user: "{{ roomcurve_user }}"
       environment:

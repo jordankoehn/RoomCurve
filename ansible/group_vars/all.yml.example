@@ -14,8 +14,8 @@ roomcurve_server_port: 8780
 # least 8 URL-safe characters.
 roomcurve_server_key: ""
 
-# Optional audio receivers (ansible/receivers.yml): Bluetooth, AirPlay 2 and
-# Spotify Connect. This name is advertised to phones and computers.
+# Optional audio receivers (ansible/receivers.yml): Bluetooth, AirPlay 2,
+# Spotify Connect and YouTube / YouTube Music. This name is advertised to phones and computers.
 roomcurve_receiver_name: "RoomCurve"
 roomcurve_bluetooth_adapter: "hci0"
 # Pairing is off by default. It is turned on from the RoomCurve web UI and turns
@@ -28,3 +28,12 @@ roomcurve_bluetooth_prefer_usb: true
 # roomcurve_airplay_name: "Living Room"
 # roomcurve_spotify_name: "Living Room"
 # roomcurve_bluetooth_name: "Living Room"
+# roomcurve_youtube_name: "Living Room"
+# YouTube / YouTube Music cast volume bar (percent 0-100, default 100). With
+# persist: true the last value set on the phone is remembered across sessions
+# and restarts; false returns to roomcurve_youtube_volume on every reconnect.
+# Set volume_control to false to ignore the phone volume bar and always stay
+# at 100%.
+# roomcurve_youtube_volume: 100
+# roomcurve_youtube_volume_persist: true
+# roomcurve_youtube_volume_control: true

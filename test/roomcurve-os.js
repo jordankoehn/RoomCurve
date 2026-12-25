@@ -32,10 +32,22 @@ for (const role of ['roomcurve_base', 'roomcurve_audio', 'roomcurve_camilladsp',
   assert.match(site, new RegExp(`- ${role}`), `site.yml includes ${role}`);
 }
 
-for (const [role, tag] of [['roomcurve_bluetooth', 'bluetooth'], ['roomcurve_airplay', 'airplay'], ['roomcurve_spotify', 'spotify']]) {
+for (const [role, tag] of [['roomcurve_bluetooth', 'bluetooth'], ['roomcurve_airplay', 'airplay'], ['roomcurve_spotify', 'spotify'], ['roomcurve_youtube', 'youtube']]) {
   assert.match(receiversPlay, new RegExp(`role: ${role}[\\s\\S]{0,80}tags: \\[${tag}\\]`), `receivers.yml includes ${role} under tag ${tag}`);
 }
-assert.doesNotMatch(site, /roomcurve_(bluetooth|airplay|spotify)/, 'site.yml does not enable receivers by default');
+const youtubeDefaults = read('ansible', 'roles', 'roomcurve_youtube', 'defaults', 'main.yml');
+const youtubeUnit = read('ansible', 'roles', 'roomcurve_youtube', 'templates', 'roomcurve-youtube.service.j2');
+assert.match(youtubeDefaults, /^roomcurve_youtube_volume: 100$/m, 'default cast volume is 100%');
+assert.match(youtubeDefaults, /^roomcurve_youtube_volume_persist: true$/m, 'volume persistence is enabled by default');
+assert.match(youtubeDefaults, /^roomcurve_youtube_volume_control: true$/m, 'phone volume bar is enabled by default');
+assert.match(youtubeUnit, /Environment=RC_YT_VOLUME=\{\{ roomcurve_youtube_volume \| int \}\}/);
+assert.match(youtubeUnit, /Environment=RC_YT_VOLUME_PERSIST=\{\{ roomcurve_youtube_volume_persist \| bool \| int \}\}/);
+assert.match(youtubeUnit, /Environment=RC_YT_VOLUME_CONTROL=\{\{ roomcurve_youtube_volume_control \| bool \| int \}\}/);
+const youtubeVarsExample = read('ansible', 'group_vars', 'all.yml.example');
+assert.match(youtubeVarsExample, /roomcurve_youtube_volume: 100/);
+assert.match(youtubeVarsExample, /roomcurve_youtube_volume_persist: true/);
+assert.match(youtubeVarsExample, /roomcurve_youtube_volume_control: true/);
+assert.doesNotMatch(site, /roomcurve_(bluetooth|airplay|spotify|youtube)/, 'site.yml does not enable receivers by default');
 assert.match(bluetoothTasks, /bluealsa-aplay|roomcurve-bluetooth\.service/);
 assert.match(bluetoothUnit, /bluealsa-aplay --pcm=\{\{ roomcurve_bluetooth_alsa_pcm \}\}/);
 assert.match(bluetoothUnit, /WantedBy=default\.target/);

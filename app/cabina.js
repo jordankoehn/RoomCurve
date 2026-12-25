@@ -276,6 +276,8 @@
     aiChat: req => invoke('ai-chat', req),
     bluetoothStatus: () => invoke('bluetooth-status'),
     bluetoothPairing: mode => invoke('bluetooth-pairing', mode),
+    youtubePairing: () => invoke('youtube-pairing'),
+    youtubePairingRefresh: () => invoke('youtube-pairing-refresh'),
     on
   };
 })();

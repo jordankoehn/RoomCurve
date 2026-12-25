@@ -1,0 +1,27 @@
+[Unit]
+Description=RoomCurve YouTube / YouTube Music cast receiver (yt-cast-receiver + mpv)
+Wants=pipewire.socket pipewire-pulse.socket
+After=pipewire.socket pipewire-pulse.socket roomcurve-server.service
+
+[Service]
+Type=simple
+Environment="RC_YT_NAME={{ roomcurve_youtube_name | replace('"', '\\"') }}"
+Environment=RC_YT_DATA={{ roomcurve_youtube_data_dir }}
+Environment=RC_YT_AUDIO_DEVICE={{ roomcurve_youtube_audio_device }}
+Environment=RC_YT_DIAL_PORT={{ roomcurve_youtube_dial_port | int }}
+Environment=RC_YT_VOLUME={{ roomcurve_youtube_volume | int }}
+Environment=RC_YT_VOLUME_PERSIST={{ roomcurve_youtube_volume_persist | bool | int }}
+Environment=RC_YT_VOLUME_CONTROL={{ roomcurve_youtube_volume_control | bool | int }}
+Environment=RC_YT_MPV_SOCK=/tmp/roomcurve-youtube-mpv.sock
+Environment=NODE_PATH={{ roomcurve_youtube_install_dir }}/node_modules:{{ roomcurve_install_dir }}/server/node_modules
+ExecStartPre=/usr/local/bin/roomcurve-wait-sink
+ExecStart={{ roomcurve_node_bin }} {{ roomcurve_install_dir }}/server/youtube-receiver.js
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+
+[Install]
+WantedBy=default.target

@@ -149,7 +149,7 @@ service, copy the contents of its data directory (usually
 `~/.config/RoomCurve`) into `/var/lib/roomcurve`, fix ownership to
 `roomcurve:roomcurve`, then run `site.yml`.
 
-## Optional: Bluetooth, AirPlay 2 and Spotify Connect receivers
+## Optional: Bluetooth, AirPlay 2, Spotify Connect and YouTube Music receivers
 
 `ansible/receivers.yml` adds network audio receivers that publish into the
 RoomCurve PipeWire/Pulse sink. RoomCurve and CamillaDSP then apply room
@@ -157,13 +157,14 @@ correction and send audio to the selected output. Run `site.yml` first, and
 start the correction in the RoomCurve web UI so the `roomcurve` sink exists.
 
 ```bash
-# Install all three receivers
+# Install all four receivers
 ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml
 
 # Or choose one/more with tags
 ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --tags bluetooth
 ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --tags airplay
 ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --tags spotify
+ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --tags youtube
 ```
 
 Set the advertised name in `group_vars/all.yml` (shared default, with optional
@@ -175,6 +176,15 @@ roomcurve_bluetooth_adapter: "hci0"
 # roomcurve_airplay_name: "Living Room"
 # roomcurve_spotify_name: "Living Room"
 # roomcurve_bluetooth_name: "Living Room"
+# roomcurve_youtube_name: "Living Room"
+# YouTube / YouTube Music cast volume bar (percent 0-100, default 100). With
+# persist: true the last value set on the phone is remembered across sessions
+# and restarts; false returns to roomcurve_youtube_volume on every reconnect.
+# Set roomcurve_youtube_volume_control to false to ignore the phone volume bar
+# and always stay at 100%.
+# roomcurve_youtube_volume: 100
+# roomcurve_youtube_volume_persist: true
+# roomcurve_youtube_volume_control: true
 ```
 
 What each role installs:
@@ -227,8 +237,22 @@ What each role installs:
   Some Spotify accounts cannot play through librespot because Spotify refuses
   the legacy audio key; see the troubleshooting entry below and
   [librespot issue #1649](https://github.com/librespot-org/librespot/issues/1649).
+- **YouTube / YouTube Music receiver (`--tags youtube`)** — Headless cast
+  receiver built on `yt-cast-receiver` (DIAL + “Link with TV code” pairing) with
+  `mpv` output to the `roomcurve` sink. It is only installed when this role
+  runs: the RoomCurve server then shows a **YouTube Music / YouTube Cast**
+  panel in the website with the TV pairing code (served by
+  `/api/youtube-pairing`); the panel is only displayed on RoomCurve OS, where
+  the server service sets `ROOMCURVE_OS=1` (exposed to the page as
+  `window.__RC_BOOT.roomcurveOs` and in `app-info`). The cast volume bar in the
+  YouTube Music app follows `roomcurve_youtube_volume` (default `100`),
+  remembers the last value set on the phone across sessions and restarts when
+  `roomcurve_youtube_volume_persist: true` (default; `false` returns to
+  `roomcurve_youtube_volume` on every reconnect), and can be locked at 100%
+  with `roomcurve_youtube_volume_control: false`. For more info, see
+  [`YOUTUBE.md`](YOUTUBE.md).
 
-All three receivers expose their service on the home network, so keep the
+All four receivers expose their service on the home network, so keep the
 server off the public internet. Bluetooth pairing has no PIN while pairing
 mode is on, which is convenient on a trusted home network but not suitable
 for shared networks.
@@ -246,7 +270,7 @@ Useful checks on the target:
 
 ```bash
 UID_ROOMCURVE="$(id -u roomcurve)"
-for svc in roomcurve-bluetooth roomcurve-airplay roomcurve-spotify; do
+for svc in roomcurve-bluetooth roomcurve-airplay roomcurve-spotify roomcurve-youtube; do
   sudo -u roomcurve env XDG_RUNTIME_DIR="/run/user/$UID_ROOMCURVE" \
     systemctl --user status "$svc" --no-pager
 done
@@ -309,6 +333,11 @@ in the web UI; the services reconnect or restart automatically.
   turn off after 120 s, check
   `systemctl list-timers roomcurve-bluetooth-pairing-off.timer`. To reset,
   run `systemctl restart roomcurve-bluetooth-pairing.service`.
+- **YouTube pairing box is missing in the web UI:** like Bluetooth, it only
+  appears on RoomCurve OS (`ROOMCURVE_OS=1`, set by the RoomCurve Server
+  systemd unit) with `--tags youtube` installed. Check the server log with
+  `journalctl --user -u roomcurve-server -f` and the receiver with
+  `journalctl --user -u roomcurve-youtube.service -f`.
 - **AirPlay build fails:** the target needs network access to GitHub, the
   build packages listed in the role, and enough CPU/RAM. Check the failed
   `Build and install` task output, then rerun `receivers.yml --tags airplay`.

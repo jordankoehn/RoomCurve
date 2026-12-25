@@ -1,0 +1,47 @@
+---
+roomcurve_user: roomcurve
+roomcurve_home: /home/roomcurve
+roomcurve_install_dir: /opt/roomcurve
+roomcurve_node_bin: /usr/bin/node
+roomcurve_receiver_name: RoomCurve
+roomcurve_youtube_name: "{{ roomcurve_receiver_name }}"
+roomcurve_youtube_sink: roomcurve
+
+# Cast volume in percent (0-100) reported to the phone's volume bar. With
+# roomcurve_youtube_volume_persist: true the last value set on the phone is
+# remembered across sessions and restarts; false returns to
+# roomcurve_youtube_volume on every reconnect. With
+# roomcurve_youtube_volume_control: false the phone volume bar is ignored and
+# the volume stays at 100%.
+roomcurve_youtube_volume: 100
+roomcurve_youtube_volume_persist: true
+roomcurve_youtube_volume_control: true
+
+# mpv output: the PipeWire/Pulse sink is passed as "pulse/<sink>" (mpv --audio-device syntax).
+roomcurve_youtube_audio_device: "pulse/{{ roomcurve_youtube_sink }}"
+
+# Optional receiver install directory and DIAL port.
+roomcurve_youtube_install_dir: /opt/roomcurve-youtube
+roomcurve_youtube_data_dir: /var/lib/roomcurve/youtube
+roomcurve_youtube_dial_port: 8099
+
+# Pinned yt-cast-receiver source with the screenIdSecret fix (upstream PR #13,
+# branch fix/support-for-screenIdSecret). Once
+# https://github.com/patrickkfkan/yt-cast-receiver/pull/13 is merged, switch
+# roomcurve_youtube_ytcr_repo to https://github.com/patrickkfkan/yt-cast-receiver.git
+# and point roomcurve_youtube_ytcr_version/commit at the merged commit or release tag.
+roomcurve_youtube_ytcr_repo: "https://github.com/kennycoder/yt-cast-receiver.git"
+roomcurve_youtube_ytcr_version: "fix/support-for-screenIdSecret"
+roomcurve_youtube_ytcr_commit: "83c94c86f937185cb2fe5a1e8f2b654c39bf633e"
+roomcurve_youtube_yt_support_url: "https://raw.githubusercontent.com/patrickkfkan/volumio-ytcr/7a315b3/dep/volumio-yt-support-2.1.1.tgz"
+
+# Updated yt-dlp release (Debian 13's 2025.04 is refused by YouTube).
+roomcurve_youtube_ytdlp_version: "2026.12.12"
+
+roomcurve_youtube_packages:
+  - git
+  - npm
+  - mpv
+  - liblapack3
+  - python3-pip
+  - ca-certificates

@@ -58,8 +58,9 @@ Per un Raspberry Pi, Orange Pi o mini PC dedicato con Debian 13 ci sono i
 playbook Ansible in [`../ansible/README.md`](../ansible/README.md) (in inglese):
 installano lo stesso server headless Node come servizio utente systemd con
 PipeWire, più i ricevitori facoltativi Bluetooth (sperimentale, adattatori USB non provati),
-AirPlay 2 e Spotify Connect. Chi non li
-usa non ha niente di diverso, né in RoomCurve né in questo server.
+AirPlay 2, Spotify Connect e YouTube / YouTube Music. I riquadri di abbinamento
+Bluetooth e YouTube compaiono solo su RoomCurve OS (`ROOMCURVE_OS=1`, impostato
+dal servizio del server); il programma desktop e un server normale non cambiano.
 
 ## Limiti onesti
 - Schede USB 5.1/7.1: canali, ordine e frequenza vanno verificati sul

@@ -1,0 +1,194 @@
+---
+# Optional YouTube / YouTube Music cast receiver: yt-cast-receiver (DIAL + manual
+# pairing) + Innertube stream resolution + mpv, output to the RoomCurve sink.
+- name: Install the YouTube receiver packages
+  ansible.builtin.apt:
+    name: "{{ roomcurve_youtube_packages }}"
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+
+- name: Create the YouTube receiver install directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_youtube_install_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+# Debian 13's yt-dlp is too old for YouTube's current SABR/eSDK changes. Install
+# the current upstream static binary (aarch64/amd64) into the receiver directory.
+- name: Create the YouTube receiver bin directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_youtube_install_dir }}/bin"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install a recent yt-dlp binary
+  ansible.builtin.get_url:
+    url: >-
+      https://github.com/yt-dlp/yt-dlp/releases/download/{{ roomcurve_youtube_ytdlp_version }}/yt-dlp_linux_{{ roomcurve_youtube_ytdlp_arch_map[ansible_facts['architecture']] }}
+    dest: "{{ roomcurve_youtube_install_dir }}/bin/yt-dlp"
+    owner: root
+    group: root
+    mode: "0755"
+    force: false
+  vars:
+    roomcurve_youtube_ytdlp_arch_map:
+      x86_64: x86_64
+      aarch64: aarch64
+  notify: Restart RoomCurve YouTube receiver
+
+- name: Install the yt-dlp Python package for the persistent worker
+  ansible.builtin.shell:
+    cmd: >-
+      python3 -m pip install --break-system-packages --quiet --target
+      {{ roomcurve_youtube_install_dir }}/py yt-dlp=={{ roomcurve_youtube_ytdlp_version }}
+      && chmod -R a+rX {{ roomcurve_youtube_install_dir }}/py
+    creates: "{{ roomcurve_youtube_install_dir }}/py/yt_dlp/__init__.py"
+  notify: Restart RoomCurve YouTube receiver
+
+- name: Install the persistent yt-dlp worker
+  ansible.builtin.copy:
+    src: ytdlp-worker.py
+    dest: "{{ roomcurve_youtube_install_dir }}/ytdlp-worker.py"
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart RoomCurve YouTube receiver
+
+- name: Create the YouTube receiver data directory
+  ansible.builtin.file:
+    path: "{{ roomcurve_youtube_data_dir }}"
+    state: directory
+    owner: "{{ roomcurve_user }}"
+    group: "{{ roomcurve_user }}"
+    mode: "0750"
+
+# Pinned fork until https://github.com/patrickkfkan/yt-cast-receiver/pull/13
+# is merged; see the comment in defaults/main.yml for what to change.
+- name: Fetch the pinned yt-cast-receiver with the screenIdSecret fix
+  ansible.builtin.git:
+    repo: "{{ roomcurve_youtube_ytcr_repo }}"
+    dest: "{{ roomcurve_youtube_install_dir }}/yt-cast-receiver"
+    version: "{{ roomcurve_youtube_ytcr_commit }}"
+    force: true
+
+- name: Install yt-cast-receiver dependencies
+  ansible.builtin.command:
+    cmd: "npm install --omit=dev --no-audit --no-fund --ignore-scripts"
+    chdir: "{{ roomcurve_youtube_install_dir }}/yt-cast-receiver"
+    creates: "{{ roomcurve_youtube_install_dir }}/yt-cast-receiver/node_modules/express"
+
+- name: Build yt-cast-receiver
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      npm install --no-audit --no-fund --ignore-scripts --include=dev
+      npx tsc -p tsconfig.json
+      touch "{{ roomcurve_youtube_install_dir }}/yt-cast-receiver/.built"
+    chdir: "{{ roomcurve_youtube_install_dir }}/yt-cast-receiver"
+    creates: "{{ roomcurve_youtube_install_dir }}/yt-cast-receiver/.built"
+
+- name: Fetch the pinned volumio-yt-support package
+  ansible.builtin.get_url:
+    url: "{{ roomcurve_youtube_yt_support_url }}"
+    dest: "{{ roomcurve_youtube_install_dir }}/volumio-yt-support.tgz"
+    owner: root
+    group: root
+    mode: "0644"
+  register: roomcurve_youtube_yt_support
+
+# The receiver and the server pairing service share one dependency tree:
+# copy it into the server directory so require() resolves from both places.
+- name: Install the YouTube receiver dependency tree
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      rm -rf "{{ roomcurve_youtube_install_dir }}/node_modules"
+      mkdir -p "{{ roomcurve_youtube_install_dir }}/node_modules"
+      cp -a "{{ roomcurve_youtube_install_dir }}/yt-cast-receiver/node_modules/." "{{ roomcurve_youtube_install_dir }}/node_modules/" 2>/dev/null || true
+      cp -a "{{ roomcurve_youtube_install_dir }}/yt-cast-receiver" "{{ roomcurve_youtube_install_dir }}/node_modules/yt-cast-receiver"
+      cp -a "{{ roomcurve_youtube_install_dir }}/volumio-yt-support" "{{ roomcurve_youtube_install_dir }}/node_modules/volumio-yt-support"
+      chmod -R a+rX "{{ roomcurve_youtube_install_dir }}"
+    creates: "{{ roomcurve_youtube_install_dir }}/node_modules/yt-cast-receiver/package.json"
+
+- name: Create the server node_modules directory for the pairing service
+  ansible.builtin.file:
+    path: "{{ roomcurve_install_dir }}/server/node_modules"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the receiver dependency tree for the server pairing service
+  ansible.builtin.shell:
+    cmd: |
+      set -e
+      rm -rf "{{ roomcurve_install_dir }}/server/node_modules"
+      cp -a "{{ roomcurve_youtube_install_dir }}/node_modules" "{{ roomcurve_install_dir }}/server/node_modules"
+      chmod -R a+rX "{{ roomcurve_install_dir }}/server/node_modules"
+    creates: "{{ roomcurve_install_dir }}/server/node_modules/yt-cast-receiver/package.json"
+  notify: Restart RoomCurve Server
+
+- name: Install the RoomCurve YouTube receiver user unit
+  ansible.builtin.template:
+    src: roomcurve-youtube.service.j2
+    dest: /etc/systemd/user/roomcurve-youtube.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload RoomCurve user manager
+    - Restart RoomCurve YouTube receiver
+
+- name: Reload RoomCurve user systemd units
+  ansible.builtin.command:
+    cmd: systemctl --user daemon-reload
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start the RoomCurve YouTube receiver
+  ansible.builtin.command:
+    cmd: systemctl --user enable --now roomcurve-youtube.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_youtube_enable_result
+  changed_when: "'Created symlink' in (roomcurve_youtube_enable_result.stdout ~ roomcurve_youtube_enable_result.stderr)"
+  when: not ansible_check_mode
+
+- name: Apply pending YouTube receiver changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Check the RoomCurve YouTube receiver
+  ansible.builtin.command:
+    cmd: systemctl --user is-active --quiet roomcurve-youtube.service
+  become: true
+  become_user: "{{ roomcurve_user }}"
+  environment:
+    XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
+    HOME: "{{ roomcurve_home }}"
+  register: roomcurve_youtube_service_active
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Warn when the YouTube receiver is not ready yet
+  ansible.builtin.debug:
+    msg: >-
+      The YouTube receiver is enabled but not active yet. Start correction in
+      RoomCurve to create its sink, then check:
+      journalctl _SYSTEMD_USER_UNIT=roomcurve-youtube.service -f
+  when:
+    - not ansible_check_mode
+    - roomcurve_youtube_service_active.rc != 0
