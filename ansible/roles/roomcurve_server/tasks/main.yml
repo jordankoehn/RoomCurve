@@ -33,6 +33,34 @@
     quiet: true
   when: roomcurve_source_mode == 'local'
 
+# Never deploy over a half-finished automatic update. The updater is stopped
+# while Ansible writes, so tests and the daemon cannot race each other.
+- name: Stop the RoomCurve updater during deployment
+  ansible.builtin.command:
+    cmd: systemctl stop roomcurve-updater.service
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Check for an unfinished automatic update
+  ansible.builtin.stat:
+    path: "{{ roomcurve_update_state_dir }}/txn.json"
+  register: roomcurve_update_txn
+
+- name: Refuse to deploy over an unfinished automatic update
+  ansible.builtin.assert:
+    that:
+      - not roomcurve_update_txn.stat.exists
+    fail_msg: >-
+      An automatic update has not been confirmed yet. Start RoomCurve once and
+      wait for the update to finish or roll back before running Ansible again.
+    quiet: true
+
+- name: Remember the deployment directory
+  ansible.builtin.set_fact:
+    roomcurve_deploy_id: "ansible-{{ ansible_date_time.epoch }}"
+    roomcurve_release_dir: "{{ roomcurve_install_dir }}/releases/ansible-{{ ansible_date_time.epoch }}"
+
 - name: Create the RoomCurve runtime directories
   ansible.builtin.file:
     path: "{{ item }}"
@@ -42,8 +70,9 @@
     mode: "0755"
   loop:
     - "{{ roomcurve_install_dir }}"
-    - "{{ roomcurve_install_dir }}/app"
-    - "{{ roomcurve_install_dir }}/server"
+    - "{{ roomcurve_install_dir }}/releases"
+    - "{{ roomcurve_release_dir }}/app"
+    - "{{ roomcurve_release_dir }}/server"
     - /etc/systemd/user
 
 - name: Create the RoomCurve data directory
@@ -63,18 +92,21 @@
     mode: preserve
   loop:
     - src: "{{ roomcurve_local_root }}/app/"
-      dest: "{{ roomcurve_install_dir }}/app/"
+      dest: "{{ roomcurve_release_dir }}/app/"
     - src: "{{ roomcurve_local_root }}/server/headless.js"
-      dest: "{{ roomcurve_install_dir }}/server/headless.js"
+      dest: "{{ roomcurve_release_dir }}/server/headless.js"
     - src: "{{ roomcurve_local_root }}/server/machine-audio.js"
-      dest: "{{ roomcurve_install_dir }}/server/machine-audio.js"
+      dest: "{{ roomcurve_release_dir }}/server/machine-audio.js"
+    - src: "{{ roomcurve_local_root }}/server/os-update.js"
+      dest: "{{ roomcurve_release_dir }}/server/os-update.js"
     - src: "{{ roomcurve_local_root }}/package.json"
-      dest: "{{ roomcurve_install_dir }}/package.json"
+      dest: "{{ roomcurve_release_dir }}/package.json"
     - src: "{{ roomcurve_local_root }}/LICENSE.txt"
-      dest: "{{ roomcurve_install_dir }}/LICENSE.txt"
+      dest: "{{ roomcurve_release_dir }}/LICENSE.txt"
     - src: "{{ roomcurve_local_root }}/THIRD-PARTY.txt"
-      dest: "{{ roomcurve_install_dir }}/THIRD-PARTY.txt"
+      dest: "{{ roomcurve_release_dir }}/THIRD-PARTY.txt"
   when: roomcurve_source_mode == 'local'
+  register: roomcurve_copy_local
   notify: Restart RoomCurve Server
 
 - name: Install git for release deployments
@@ -105,18 +137,32 @@
     mode: preserve
   loop:
     - src: "{{ roomcurve_source_cache_dir }}/app/"
-      dest: "{{ roomcurve_install_dir }}/app/"
+      dest: "{{ roomcurve_release_dir }}/app/"
     - src: "{{ roomcurve_source_cache_dir }}/server/headless.js"
-      dest: "{{ roomcurve_install_dir }}/server/headless.js"
+      dest: "{{ roomcurve_release_dir }}/server/headless.js"
     - src: "{{ roomcurve_source_cache_dir }}/server/machine-audio.js"
-      dest: "{{ roomcurve_install_dir }}/server/machine-audio.js"
+      dest: "{{ roomcurve_release_dir }}/server/machine-audio.js"
+    - src: "{{ roomcurve_source_cache_dir }}/server/os-update.js"
+      dest: "{{ roomcurve_release_dir }}/server/os-update.js"
     - src: "{{ roomcurve_source_cache_dir }}/package.json"
-      dest: "{{ roomcurve_install_dir }}/package.json"
+      dest: "{{ roomcurve_release_dir }}/package.json"
     - src: "{{ roomcurve_source_cache_dir }}/LICENSE.txt"
-      dest: "{{ roomcurve_install_dir }}/LICENSE.txt"
+      dest: "{{ roomcurve_release_dir }}/LICENSE.txt"
     - src: "{{ roomcurve_source_cache_dir }}/THIRD-PARTY.txt"
-      dest: "{{ roomcurve_install_dir }}/THIRD-PARTY.txt"
+      dest: "{{ roomcurve_release_dir }}/THIRD-PARTY.txt"
   when: roomcurve_source_mode == 'release'
+  register: roomcurve_copy_release
+  notify: Restart RoomCurve Server
+
+- name: Select the freshly deployed RoomCurve release atomically
+  ansible.builtin.file:
+    src: "releases/{{ roomcurve_deploy_id }}"
+    dest: "{{ roomcurve_install_dir }}/current"
+    state: link
+    force: true
+  when:
+    - not ansible_check_mode
+    - (roomcurve_copy_local is changed) or (roomcurve_copy_release is changed)
   notify: Restart RoomCurve Server
 
 - name: Create the RoomCurve environment directory
@@ -155,6 +201,53 @@
     owner: root
     group: root
     mode: "0755"
+
+- name: Create the RoomCurve updater directories
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - /usr/local/lib/roomcurve-updater
+    - /etc/roomcurve-update
+
+- name: Install the privileged RoomCurve OS updater
+  ansible.builtin.copy:
+    src: "{{ roomcurve_local_root }}/updater/"
+    dest: /usr/local/lib/roomcurve-updater/
+    owner: root
+    group: root
+    mode: preserve
+  notify: Restart RoomCurve updater
+
+- name: Install the RoomCurve update signing public key
+  ansible.builtin.copy:
+    src: "{{ roomcurve_update_public_key_file }}"
+    dest: /etc/roomcurve-update/public.pem
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart RoomCurve updater
+
+- name: Write the RoomCurve installation source policy
+  ansible.builtin.template:
+    src: update-policy.json.j2
+    dest: /etc/roomcurve/update-policy.json
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart RoomCurve updater
+
+- name: Install the RoomCurve updater service
+  ansible.builtin.template:
+    src: roomcurve-updater.service.j2
+    dest: /etc/systemd/system/roomcurve-updater.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart RoomCurve updater
 
 # Ports below 1024 (e.g. 80 for a plain http:// address) need CAP_NET_BIND_SERVICE
 # for the unprivileged roomcurve user. systemd grants the capability to the
@@ -199,6 +292,14 @@
     XDG_RUNTIME_DIR: "/run/user/{{ roomcurve_uid }}"
     HOME: "{{ roomcurve_home }}"
   changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start the RoomCurve updater
+  ansible.builtin.systemd_service:
+    name: roomcurve-updater.service
+    enabled: true
+    state: started
+    daemon_reload: true
   when: not ansible_check_mode
 
 - name: Enable and start RoomCurve Server

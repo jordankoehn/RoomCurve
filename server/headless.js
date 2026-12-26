@@ -88,7 +88,7 @@ function broadcast(ch, v) {
    Every page keeps its own copy of the settings: only the last opened page is in control, the others cannot write. */
 let active = null;
 const wsOpen = new Map();   // collegamenti a CamillaDSP di ogni pagina / CamillaDSP links of each page
-const WRITE = new Set(['cfg-save', 'cfg-backup', 'blob-save', 'cam-start', 'cam-stop', 'cam-files', 'cam-remember', 'pulse-virtual', 'set-lang', 'quit', 'bluetooth-pairing', 'mac-open', 'mac-close', 'mac-level', 'mac-noise', 'mac-gain', 'mac-job', 'mac-cancel']);
+const WRITE = new Set(['cfg-save', 'cfg-backup', 'blob-save', 'cam-start', 'cam-stop', 'cam-files', 'cam-remember', 'pulse-virtual', 'set-lang', 'quit', 'bluetooth-pairing', 'mac-open', 'mac-close', 'mac-level', 'mac-noise', 'mac-gain', 'mac-job', 'mac-cancel', 'os-update-check', 'os-update-set-auto', 'os-update-install', 'os-update-cancel']);
 const cleanId = v => String(v || '').replace(/[^\w-]/g, '').slice(0, 40);
 const allowed = id => !active || id === active;
 function claim(id) {
@@ -513,8 +513,14 @@ function receiversList() {
 
 const mac = MachineAudio.create(log);   // suono di prova e microfono di questa macchina
 /* ---------- API per il browser / browser API ---------- */
-function makeHandlers() {
+function makeHandlers(osUpd) {
+  const osOff = () => ({ available: false, enabled: false, reason: 'not-roomcurve-os', currentVersion: VERSION });
   return {
+    'os-update-status': () => osUpd && osUpd.enabled ? osUpd.status() : osOff(),
+    'os-update-check': (...a) => osUpd && osUpd.enabled ? osUpd.command('check', a) : osOff(),
+    'os-update-set-auto': (...a) => osUpd && osUpd.enabled ? osUpd.command('set-auto', a) : osOff(),
+    'os-update-install': (...a) => osUpd && osUpd.enabled ? osUpd.command('install', a) : osOff(),
+    'os-update-cancel': (...a) => osUpd && osUpd.enabled ? osUpd.command('cancel', a) : osOff(),
     'bluetooth-status': () => bluetoothStatus(),
     'bluetooth-pairing': mode => bluetoothPairing(mode),
     'receivers-status': () => receiversList(),
@@ -663,7 +669,19 @@ function startHeadless(opts) {
   const cfg = serverCfg({ port: opts.port, key: opts.key });
   const key = cfg.key;
   const port = cfg.port;
-  const handlers = makeHandlers();
+  // Su RoomCurve OS il server parla con l'updater privilegiato e offre il proprio socket di controllo.
+  // On RoomCurve OS the server talks to the privileged updater and exposes its own control socket.
+  // During a trial start (after an update) no audio starts and no settings may be written until confirmed.
+  // Load the updater bridge only on RoomCurve OS. The generic/Docker server does not ship os-update.js
+  // and must keep working without any update function.
+  const osUpd = isRoomcurveOs() ? require('./os-update.js').create({
+    enabled: true, version: VERSION, log,
+    onPark: () => { camStop(); mac.close(); },
+    onResume: () => { if (!quitting) autoStart(isRoomcurveOs()).catch(e => log('[server] ' + e.message)); },
+    extraBusy: () => !!(mac.busy && mac.busy()),
+    onStatus: st => broadcast('os-update', st)
+  }) : null;
+  const handlers = makeHandlers(osUpd);
 
   const handleRequest = (req, res, u, ctx) => {
     if (u.pathname === '/api/events' && req.method === 'GET') {
@@ -698,6 +716,7 @@ function startHeadless(opts) {
         const fn = handlers[name];
         if (!fn) { sendJson(res, 404, { ok: false, error: 'comando sconosciuto: ' + name }, ctx.headers); return; }
         if (WRITE.has(name) && !allowed(who)) { sendJson(res, 200, { ok: false, inactive: true, error: 'RoomCurve è in uso su un altro dispositivo' }, ctx.headers); return; }
+        if (WRITE.has(name) && osUpd && osUpd.isHeld()) { sendJson(res, 200, { ok: false, error: 'Aggiornamento di RoomCurve in corso: riprova tra poco' }, ctx.headers); return; }
         try {
           const value = await fn(...args);
           sendJson(res, 200, { ok: true, value }, ctx.headers);
@@ -733,11 +752,12 @@ function startHeadless(opts) {
     return true;
   };
 
-  return srv.listen(port).then(addr => {
+  return (osUpd ? osUpd.start().catch(e => log('[aggiornamenti] socket di controllo non disponibile: ' + e.message)) : Promise.resolve())
+    .then(() => srv.listen(port)).then(addr => {
     const p = addr.port || port;
     const ips = lanIps();
     log('[server] RoomCurve Server headless pronto sulla porta ' + p + ' (codice in server.json, solo rete di casa)');
-    if (opts.auto !== false) autoStart(opts.ensureSink === true).catch(e => log('[server] ' + e.message));
+    if (opts.auto !== false && !(osUpd && osUpd.isHeld())) autoStart(opts.ensureSink === true).catch(e => log('[server] ' + e.message));
     // Solo su RoomCurve OS: aggiorna i browser quando la modalità abbinamento scade.
     if (isRoomcurveOs()) {
       let btLast = null;
@@ -762,7 +782,8 @@ function startHeadless(opts) {
     return {
       port: p, key, ips,
       server: srv,
-      close: async () => { quitting = true; mac.close(); camStop(); for (const r of [...clients]) { try { r.end(); } catch (e) {} } clients.clear(); await srv.close(); }
+      close: async () => { quitting = true; mac.close(); camStop(); if (osUpd) await osUpd.stop(); for (const r of [...clients]) { try { r.end(); } catch (e) {} } clients.clear(); await srv.close(); },
+      osUpdate: osUpd
     };
   });
 }

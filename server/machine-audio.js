@@ -76,6 +76,6 @@ function create(log, opts) {
   }
   function cancel() { if (S && S.job && S.jobs.has(S.job)) { const j = S.job; j.cancel = true; S.jobs.delete(j); j.fail(new Error('annullata')); } if (S) S.loopTo = 0; return true; }
   const take = id => { const t = S && S.taken; if (!t || t.id !== id) return null; S.taken = null; return t.buf; };
-  return { mics, open, close, level, noise, noiseGain, job, cancel, take };
+  return { mics, open, close, level, noise, noiseGain, job, cancel, take, busy: () => !!S };
 }
 module.exports = { create, FS };

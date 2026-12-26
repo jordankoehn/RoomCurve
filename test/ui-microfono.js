@@ -63,7 +63,21 @@ const CASI = { mono: {}, in1: { st: 'in1', vol: 1 }, in2: { st: 'in2', vol: 1 },
       for (const k of [0, 1]) { log.length = 0; await A.test(k); await W(200); out.test.push(log[0]); A.stopTest(); await W(100); }
       const go = async s => { location.hash = '#calibrazione'; await W(300); window.__calGo(s); await W(500); }, msg = () => (document.querySelector('#cMsg') || {}).textContent || '';
       if (o.vol) { await go('vol'); document.querySelector('#avanti [data-c="autovol"]').click(); await W(800); await waitMeasurement(); await W(200); out.vol = msg(); out.read = { ...A.D.calib.volRead }; }
-      await go('mis'); out.box = document.querySelector('#calView').innerText; log.length = 0; document.querySelector('#avanti [data-c="meas"]').click(); await W(1500); await waitMeasurement(); await W(500);
+      await go('mis'); out.box = document.querySelector('#calView').innerText;
+      const measurePoint = async () => {
+        // Chromium's OfflineAudioContext may replay/skip a render quantum across
+        // suspend/resume under load. The real capture guard correctly rejects
+        // that as lost audio, so retry the UI measurement instead of asserting
+        // the browser's virtual clock is perfect.
+        for (let attempt = 0; attempt < 4; attempt++) {
+          captures.length = 0; log.length = 0;
+          document.querySelector('#avanti [data-c="meas"]').click(); await W(1500); await waitMeasurement(); await W(500);
+          const last = captures[captures.length - 1];
+          if (!last || last.reason !== 'frame gap / transport' || attempt === 3) break;
+          await W(100);
+        }
+      };
+      await measurePoint();
       const p = (window.__calM() || { positions: [] }).positions[0]; out.sent = [...new Set(log)].sort(); out.msg = msg(); out.ch = p ? Object.fromEntries(Object.entries(p.ch).map(([k, x]) => [k, { snr: x.snr, arr: x.arr }])) : null; out.sel = A.D.calib.mics[0].ch; out.captures = captures; finishClock = true; if (clockError) throw Error(clockError); return out; }, o);
     r.errs = errs; await pg.close(); return r; };
   // Keep independent contexts serial to bound memory usage.

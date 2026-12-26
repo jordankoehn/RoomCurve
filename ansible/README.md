@@ -37,8 +37,10 @@ Raspberry Pi image goes through its first start on an emulated ARM machine with 
 microphone of the machine works in a simulated room. **What has not:** any real Raspberry Pi, a real sound card, a real
 microphone, listening. 5.1 needs a USB sound card with at least 6 outputs that works without its own driver.
 
-There is no automatic update: save the configuration from Options, write the new image and load it again. The image
-asks for the secret code, has no password account and no SSH. Bluetooth pairing is off until you ask for it.
+The official image updates the **RoomCurve program** automatically (the OS image, kernel and CamillaDSP are still
+replaced by writing a new image and restoring the configuration). Automatic updates wait for 30 minutes without audio
+playing, check every 12 hours and never interrupt playback; updates can also be controlled in Options. The image asks
+for the secret code, has no password account and no SSH. Bluetooth pairing is off until you ask for it.
 
 *In breve: scrivi l'immagine su una chiavetta (PC) o scheda SD (Raspberry) da almeno 8 GB, che viene cancellata; collega
 scheda audio USB, microfono e cavo di rete; accendi ed entro 15 minuti apri `http://roomcurve.local` dal telefono.
@@ -139,7 +141,9 @@ change `roomcurve_camilladsp_version`, update the checksum map for `amd64` and
 `aarch64`.
 
 From the repository root, `npm run test:os` (or `node test/roomcurve-os.js`)
-checks the provisioning files.
+checks the provisioning files, and `npm run test:os-update` checks signed
+manifests, the 30-minute idle gate, trial activation, rollback and interrupted
+boot recovery.
 `ansible-lint ansible/site.yml ansible/receivers.yml` and
 `--syntax-check` are also useful before opening a change. With `uvx`:
 
@@ -171,22 +175,37 @@ sudo journalctl _SYSTEMD_USER_UNIT=roomcurve-server.service -f
 sudo ls -lt /var/lib/roomcurve/registro/
 ```
 
-## Updating and rollback
+## Updating RoomCurve and its OS
 
-- Local mode: pull/checkout the desired RoomCurve commit on the controller and
-  rerun `ansible/site.yml`. Runtime files are copied and the service is
-  restarted; `/var/lib/roomcurve` is preserved.
-- Release mode: change `roomcurve_version`, rerun the playbook. Roll back by
-  returning to the previous version and rerunning.
+RoomCurve OS has its own update controls in **Options → Updates** (Italian:
+**Opzioni → Aggiornamenti**):
+
+- Automatic updates check every 12 hours. When a new version is available, a
+  small icon appears next to the version in the left panel. Click it to open
+  Options.
+- An automatic update installs only after **30 continuous minutes without
+  audio playing**. It prepares the new version in the background and never
+  interrupts music, films, measurements or test signals.
+- **Update now** installs as soon as playback is stopped; it does not wait 30
+  minutes. **Check for updates** works even when automatic updates are off.
+- Automatic updates are **on** by default on the downloadable image and on
+  release installations. A local installation starts with them **off**; turn
+  them on in Options if you want that machine to follow remote releases.
+  Changing the setting in Options is preserved when Ansible is run again in the
+  same mode.
+- Settings, measurements and calibrations are kept. The previous version stays
+  available automatically if a new version does not start.
+
+These updates replace only the RoomCurve program. The OS image, kernel,
+CamillaDSP and other system packages are still updated by writing a new image
+or by an administrator rerunning the playbook. In local mode, pull/checkout
+the desired RoomCurve commit and rerun `ansible/site.yml`; in release mode,
+change `roomcurve_version` and rerun it. `/var/lib/roomcurve` is preserved.
 
 The helper scripts and service configuration are managed by Ansible. Do not
-edit `/etc/systemd/user/roomcurve-server.service` by hand; change the template
+edit `/etc/systemd/user/roomcurve-server.service` or
+`/etc/systemd/system/roomcurve-updater.service` by hand; change the templates
 and rerun the playbook.
-
-To migrate an existing manual RoomCurve Server installation, stop its old
-service, copy the contents of its data directory (usually
-`~/.config/RoomCurve`) into `/var/lib/roomcurve`, fix ownership to
-`roomcurve:roomcurve`, then run `site.yml`.
 
 ## Optional: Bluetooth, AirPlay 2 and Spotify Connect receivers
 
