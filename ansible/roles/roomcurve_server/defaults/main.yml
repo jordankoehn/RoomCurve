@@ -19,3 +19,11 @@ roomcurve_server_port: 8780
 roomcurve_server_key: ""
 roomcurve_env_dir: /etc/roomcurve
 roomcurve_env_file: /etc/roomcurve/server.env
+
+# RoomCurve OS updater. The signed manifest and runtime archive are published
+# on GitHub releases. Replace the example public key (build/os-update-public.pem)
+# with the public half of the release signing key before shipping images.
+roomcurve_update_public_key_file: "{{ playbook_dir | dirname }}/build/os-update-public.pem"
+roomcurve_update_manifest_url: "https://github.com/orlandinialle12/RoomCurve/releases/latest/download/roomcurve-os-update.json"
+roomcurve_update_state_dir: /var/lib/roomcurve-update
+roomcurve_update_socket_dir: /run/roomcurve-update

@@ -38,7 +38,10 @@ install -m644 "$SRC"/ansible/image/*.service "$R/etc/systemd/system/"
 in_ 'systemctl enable roomcurve-welcome roomcurve-grow avahi-daemon'
 [ $KIND = amd64 ] && printf '[Match]\nName=en* eth*\n[Network]\nDHCP=yes\n' > "$R/etc/systemd/network/80-roomcurve.network" && rm -f "$R/etc/systemd/system/systemd-resolved.service" && in_ 'apt-get install -y systemd-resolved; systemctl enable systemd-networkd systemd-resolved || true; rm -f /etc/netplan/*.yaml; apt-get purge -y cloud-init || true'
 in_ 'systemctl disable userconfig.service 2>/dev/null || true; systemctl mask ssh.service ssh.socket sshswitch.service 2>/dev/null || true; passwd -l root || true
-  U=$(id -u roomcurve); systemctl stop user@$U; rm -rf /var/lib/roomcurve/* /var/lib/roomcurve-bluetooth/* /root/v /root/src /root/hosts.ini /root/.ansible /root/.cache /var/cache/roomcurve
+  U=$(id -u roomcurve); systemctl stop user@$U; systemctl stop roomcurve-updater || true
+  # Official images update themselves by default; "local" is only the way this image was built.
+  printf '{"source":"image","autoUpdate":true}\n' > /etc/roomcurve/update-policy.json
+  rm -rf /var/lib/roomcurve/* /var/lib/roomcurve-bluetooth/* /var/lib/roomcurve-update/* /run/roomcurve-update /root/v /root/src /root/hosts.ini /root/.ansible /root/.cache /var/cache/roomcurve
   apt-mark auto autoconf automake build-essential libasound2-dev libavahi-client-dev libavahi-common-dev libavcodec-dev libavformat-dev libavutil-dev libconfig-dev libgcrypt20-dev libplist-dev libpopt-dev libpulse-dev libsodium-dev libsoxr-dev libssl-dev libswresample-dev libtool pkg-config uuid-dev xxd python3-venv git >/dev/null || true
   apt-mark manual $(for b in /usr/local/bin/shairport-sync /usr/local/bin/nqptp /usr/local/bin/camilladsp; do ldd $b | sed -n "s/.*=> \(\/[^ ]*\).*/\1/p"; done | sort -u | while read f; do dpkg -S "$(realpath $f)" 2>/dev/null | cut -d: -f1; done | sort -u) >/dev/null
   apt-get autoremove -y --purge; for b in shairport-sync nqptp camilladsp; do ldd /usr/local/bin/$b | grep "not found" && exit 1; done; /usr/local/bin/shairport-sync -V; camilladsp --version; node --version; librespot --version || true

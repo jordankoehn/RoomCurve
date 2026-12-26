@@ -244,7 +244,7 @@ assert.match(baseTasks, /roomcurve-user-manager\.service/);
 assert.match(userManagerUnit, /Requires=user-runtime-dir@\{\{ roomcurve_uid \}\}\.service user@\{\{ roomcurve_uid \}\}\.service/);
 assert.match(userManagerDropin, /PAMName=/);
 assert.match(userManagerDropin, /XDG_RUNTIME_DIR=\/run\/user\/\{\{ roomcurve_uid \}\}/);
-assert.match(serverUnit, /ExecStart=\{\{ roomcurve_node_bin \}\} \{\{ roomcurve_install_dir \}\}\/server\/headless\.js/);
+assert.match(serverUnit, /ExecStart=\{\{ roomcurve_node_bin \}\} \{\{ roomcurve_install_dir \}\}\/current\/server\/headless\.js/);
 assert.match(serverUnit, /Environment=ROOMCURVE_DATA_DIR=\{\{ roomcurve_data_dir \}\}/);
 assert.match(serverUnit, /EnvironmentFile=-/);
 assert.match(serverUnit, /WantedBy=default\.target/);

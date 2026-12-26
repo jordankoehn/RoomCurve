@@ -123,6 +123,42 @@ jobs:
           files=(fisso/*)
           ls -la "${files[@]}"
           gh release upload "$TAG" "${files[@]}" --clobber
+  # RoomCurve OS: aggiornamento del programma (non dell'immagine di sistema).
+  # RoomCurve OS: application update (not the system image).
+  # Il manifest firmato viene caricato per ultimo, così nessun dispositivo vede un aggiornamento prima del file.
+  # The signed manifest is uploaded last, so no device sees an update before the archive exists.
+  os-aggiornamento:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.source_ref || inputs.tag }}
+      - name: Controlla la chiave di firma
+        id: key
+        env:
+          PRIVATE_KEY: ${{ secrets.ROOMCURVE_UPDATE_PRIVATE_KEY }}
+        run: |
+          if [ -z "$PRIVATE_KEY" ]; then
+            echo "::warning::ROOMCURVE_UPDATE_PRIVATE_KEY non configurata: aggiornamento RoomCurve OS non pubblicato"
+            echo enabled=0 >> "$GITHUB_OUTPUT"
+          else
+            echo enabled=1 >> "$GITHUB_OUTPUT"
+          fi
+      - name: Costruisci e firma l'aggiornamento
+        if: steps.key.outputs.enabled == '1'
+        env:
+          ROOMCURVE_UPDATE_PRIVATE_KEY: ${{ secrets.ROOMCURVE_UPDATE_PRIVATE_KEY }}
+          ROOMCURVE_UPDATE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: node build/build-os-update.js
+      - name: Aggiungi l'aggiornamento alla release
+        if: steps.key.outputs.enabled == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -e
+          gh release upload "$TAG" dist-os-update/RoomCurve-OS-runtime.tar.gz --clobber
+          gh release upload "$TAG" dist-os-update/roomcurve-os-update.json --clobber
   # RoomCurve OS (sperimentale): immagini per PC e Raspberry Pi a 64 bit. Si caricano solo se partono nella macchina virtuale; sono a parte,
   # così un problema qui non ferma i programmi per Windows e Linux
   os-immagini:

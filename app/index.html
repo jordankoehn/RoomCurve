@@ -165,7 +165,7 @@
     <label class="chk" title="Ogni parte del programma ha il suo colore di sfondo. Di serie è spento: tutte le pagine sono uguali"><input type="checkbox" id="sColori"> Un colore diverso per ogni argomento</label>
     <label class="chk xp" hidden><input type="checkbox" id="sGuide"> Mostra le spiegazioni sotto ai comandi (si accendono anche in alto con «? Spiegazioni»)</label>
   </div>
-  <div class="panel" data-s="2"><h3>Avvio</h3>
+  <div class="panel" data-s="2" id="avvioPanel"><h3>Avvio</h3>
     <label class="chk"><input type="checkbox" id="eAuto"> Avvia l'audio da solo quando apro RoomCurve</label>
     <label class="chk"><input type="checkbox" id="sLogin"> Apri RoomCurve all'avvio di Windows (nascosto nella barra)</label>
     <p class="note xp">Chiudendo la finestra la correzione resta attiva: l'icona di RoomCurve è vicino all'orologio. Per fermare tutto: clic destro sull'icona &gt; Esci.</p>
@@ -202,7 +202,15 @@
     <p class="verline" id="verLine"></p>
     <p class="note xp" id="appInfo"></p>
     <div class="note" id="updBox" hidden></div>
-    <label class="chk"><input type="checkbox" id="sAutoUpd"> Scarica gli aggiornamenti da solo e installali al prossimo avvio</label>
+    <label class="chk" id="sAutoUpdRow"><input type="checkbox" id="sAutoUpd"> Scarica gli aggiornamenti da solo e installali al prossimo avvio</label>
+  </div>
+  <div class="panel" data-s="3" id="osUpdPanel" hidden><h3 id="osUpdTitle">Aggiornamenti</h3>
+    <div id="osUpdSummary" class="osupdsum"></div>
+    <label class="chk"><input type="checkbox" id="osUpdAuto"> <span id="osUpdAutoLbl">Aggiorna RoomCurve OS automaticamente</span></label>
+    <p class="note" id="osUpdHint"></p>
+    <div class="row"><button data-a="os-upd-check" id="osUpdCheck">Controlla aggiornamenti</button><button class="pri" data-a="os-upd-install" id="osUpdInstall" hidden>Aggiorna ora</button><button data-a="os-upd-cancel" id="osUpdCancel" hidden>Annulla</button><a id="osUpdNotes" href="#" target="_blank" rel="noopener" hidden><button type="button">Novità</button></a></div>
+    <p class="note" id="osUpdStatus" role="status" aria-live="polite"></p>
+    <p class="note" id="osUpdLast"></p>
   </div>
   </div>
   <div class="opc">
@@ -250,6 +258,7 @@
 <script src="blocco.js"></script><script src="copia.js"></script><script src="app.js"></script>
 <script src="speaker-eq.js"></script>
 <script src="headroom.js"></script>
+<script src="os-update.js"></script>
 <script src="dspui.js"></script>
 <script src="cruscotto.js"></script>
 <script src="art.js"></script>

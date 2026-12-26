@@ -51,6 +51,12 @@
   function connectEvents() {
     if (events || typeof EventSource === 'undefined') return;
     events = new EventSource('/api/events' + (Q ? Q + '&' : '?') + 'c=' + PAGE);
+    let openedOnce = false;
+    events.onopen = () => {
+      if (!openedOnce) { openedOnce = true; return; }
+      if (off) return;
+      (listeners.get('reconnect') || []).forEach(cb => { try { cb(); } catch (err) {} });
+    };
     events.onmessage = e => {
       let m;
       try { m = JSON.parse(e.data); } catch (err) { return; }
@@ -262,6 +268,13 @@
     updateDownload: () => Promise.resolve({ ok: false, msg: 'Aggiornamenti non disponibili in modalità server' }),
     updateInstall: () => Promise.resolve({ ok: false, msg: 'Aggiornamenti non disponibili in modalità server' }),
     updateReady: () => Promise.resolve(null),
+    // RoomCurve OS: aggiornamenti gestiti dal servizio privilegiato (solo con ROOMCURVE_OS=1)
+    // RoomCurve OS: updates handled by the privileged service (only with ROOMCURVE_OS=1)
+    osUpdateStatus: () => invoke('os-update-status'),
+    osUpdateCheck: () => invoke('os-update-check'),
+    osUpdateSetAuto: on => invoke('os-update-set-auto', !!on),
+    osUpdateInstall: () => invoke('os-update-install'),
+    osUpdateCancel: () => invoke('os-update-cancel'),
     // microfono e suoni di prova della macchina / the machine's own microphone and test signals (macaudio.js)
     mac: (n, ...a) => invoke(n, ...a),
     macTake: async id => { const q = await fetch('/api/mac-take' + (Q ? Q + '&' : '?') + 'id=' + encodeURIComponent(id), { headers, credentials: 'same-origin' }); if (!q.ok) throw new Error('HTTP ' + q.status); return q.arrayBuffer(); },

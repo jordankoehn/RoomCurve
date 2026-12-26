@@ -31,3 +31,10 @@
         HOME: "{{ roomcurve_home }}"
       changed_when: true
       when: not ansible_check_mode
+
+    - name: Restart RoomCurve updater
+      ansible.builtin.systemd_service:
+        name: roomcurve-updater.service
+        state: restarted
+        daemon_reload: true
+      when: not ansible_check_mode
