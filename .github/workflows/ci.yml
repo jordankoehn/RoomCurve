@@ -21,6 +21,7 @@ jobs:
           node test/speakerfir.js
           node test/clock.js
           node test/headless.js
+          node test/receivers.js
           node test/server-mode.js
           node test/browser-control.js
           node test/dspgraph.js

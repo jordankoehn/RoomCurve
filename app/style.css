@@ -1483,3 +1483,14 @@ body .wzwrap.sqw.laypick{max-width:1200px}.laycard{padding:22px 16px}.layx{text-
 .chkg .leg .legsay,.chkg.uno .leg .legsay,.legsay{font-size:16px;color:var(--ink);align-self:center;margin:0}
 /* la casella resta intera anche con un testo lungo accanto */
 .chk>input[type=checkbox]{flex:none}
+
+/* RoomCurve - riquadro generico dei ricevitori aggiuntivi / generic receiver add-ons box */
+.rcv{padding:12px 0;border-top:1px solid var(--ln)}
+.rcv:first-child{border-top:0;padding-top:0}
+.rcvh{display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
+.rcvh h4{margin:0;font-size:15px;font-weight:600}
+.rcvstate{font-size:12.5px;color:var(--mu)}
+.rcvstate.bad{color:#ffb3b3}
+.rcvcode{display:flex;align-items:center;gap:14px;margin:10px 0;padding:12px 14px;border:1px solid var(--ln);border-radius:10px;background:var(--p2)}
+.rcvcode span{font-size:13px;color:var(--mu)}
+.rcvcode b{font-family:"IBM Plex Mono",ui-monospace,monospace;font-size:28px;letter-spacing:.08em;font-weight:600}

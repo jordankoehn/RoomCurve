@@ -449,12 +449,73 @@ async function bluetoothPairing(mode) {
   return st;
 }
 
+/* ---------- ricevitori aggiuntivi / receiver add-ons ----------
+   Gli add-on esterni (ruoli Ansible separati) pubblicano un file JSON in
+   <dati>/receivers/<id>.json; il server mostra il riquadro generico
+   «Ricevitori aggiuntivi» senza codice specifico per il singolo add-on.
+   External add-ons (separate Ansible roles) publish one JSON file in
+   <data>/receivers/<id>.json; the server shows the generic receiver add-ons
+   box with no add-on specific code. */
+const receiversDir = () => path.join(userDir(), 'receivers');
+function rxLocalized(v, max) {
+  if (typeof v === 'string') return v.trim().slice(0, max) || null;
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return null;
+  const out = {};
+  for (const k of ['it', 'en', 'de']) {
+    if (typeof v[k] === 'string' && v[k].trim()) out[k] = v[k].trim().slice(0, max);
+  }
+  return Object.keys(out).length ? out : null;
+}
+function rxPlain(v, max) {
+  return typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : null;
+}
+function receiversList() {
+  if (!isRoomcurveOs()) return [];
+  let names = [];
+  try { names = fs.readdirSync(receiversDir()).filter(f => /^[A-Za-z0-9._-]+\.json$/.test(f)).sort(); } catch (e) { return []; }
+  const out = [], statuses = new Set(['ready', 'playing', 'paused', 'loading', 'error', 'stopped', 'idle']);
+  for (const name of names) {
+    try {
+      const p = path.join(receiversDir(), name);
+      const st = fs.statSync(p);
+      if (!st.isFile() || st.size > 64 * 1024) continue;
+      const j = JSON.parse(fs.readFileSync(p, 'utf8'));
+      if (!j || typeof j !== 'object' || Array.isArray(j)) continue;
+      const id = cleanId(j.id || name.replace(/\.json$/i, ''));
+      if (!id) continue;
+      const rec = {
+        id,
+        order: Number.isFinite(+j.order) ? +j.order : 100,
+        name: rxLocalized(j.name, 120) || id,
+        description: rxLocalized(j.description, 500),
+        status: statuses.has(j.status) ? j.status : 'idle',
+        statusText: rxLocalized(j.statusText, 200),
+        error: rxPlain(j.error, 300),
+        updated: Number.isFinite(+j.updated) ? +j.updated : 0
+      };
+      if (j.pairing && typeof j.pairing === 'object' && !Array.isArray(j.pairing)) {
+        const code = rxPlain(j.pairing.code, 64);
+        if (code) rec.pairing = { code, label: rxLocalized(j.pairing.label, 80), hint: rxLocalized(j.pairing.hint, 600) };
+      }
+      if (Array.isArray(j.senders)) rec.senders = j.senders.map(s => rxPlain(s, 80)).filter(Boolean).slice(0, 12);
+      if (j.track && typeof j.track === 'object' && !Array.isArray(j.track)) {
+        const title = rxPlain(j.track.title, 200), artist = rxPlain(j.track.artist, 200);
+        if (title || artist) rec.track = { title, artist };
+      }
+      out.push(rec);
+    } catch (e) {}
+  }
+  out.sort((a, b) => (a.order - b.order) || a.id.localeCompare(b.id));
+  return out;
+}
+
 const mac = MachineAudio.create(log);   // suono di prova e microfono di questa macchina
 /* ---------- API per il browser / browser API ---------- */
 function makeHandlers() {
   return {
     'bluetooth-status': () => bluetoothStatus(),
     'bluetooth-pairing': mode => bluetoothPairing(mode),
+    'receivers-status': () => receiversList(),
     'mac-mics': () => mac.mics(), 'mac-open': n => mac.open(String(n || '')), 'mac-close': () => mac.close(), 'mac-level': () => mac.level(), 'mac-noise': (b, ch, g) => mac.noise(b, +ch, g), 'mac-gain': g => mac.noiseGain(g), 'mac-job': o => mac.job(o || {}), 'mac-cancel': () => mac.cancel(),
     'engine-cmd': () => false,
     'cfg-load': () => cfgLoad(),
@@ -684,6 +745,15 @@ function startHeadless(opts) {
         if (k !== btLast) { btLast = k; broadcast('bluetooth', st); }
       }, 2000);
       if (btT.unref) btT.unref();
+      // stato dei ricevitori aggiuntivi (file receivers/*.json) / receiver add-on state files
+      let rxLast = null;
+      const rxT = setInterval(() => {
+        if (quitting) return;
+        const list = receiversList();
+        const k = JSON.stringify(list);
+        if (k !== rxLast) { rxLast = k; broadcast('receivers', list); }
+      }, 2000);
+      if (rxT.unref) rxT.unref();
     }
     for (const ip of ips) log('[server] apri http://' + ip + ':' + p + '/?k=CODICE');   // il codice non si scrive nel registro / never log the code
     return {

@@ -272,6 +272,13 @@ server off the public internet. Bluetooth pairing has no PIN while pairing
 mode is on, which is convenient on a trusted home network but not suitable
 for shared networks.
 
+Separate receiver add-ons can also be added to RoomCurve OS from their own
+repositories: they publish audio into the `roomcurve` sink and write a small
+JSON state file under `<roomcurve_data_dir>/receivers/` so RoomCurve shows a
+generic **Ricevitori aggiuntivi / Receiver add-ons** box (for example with a TV
+pairing code). No add-on specific code is needed in RoomCurve. See
+[`RECEIVER-ADDONS.md`](RECEIVER-ADDONS.md).
+
 BlueZ pairing and trust are separate. While pairing mode is on, the Just
 Works agent accepts pairing requests and a small
 `roomcurve-bluetooth-trust.service` D-Bus client marks newly paired devices
