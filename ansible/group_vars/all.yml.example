@@ -38,3 +38,13 @@ roomcurve_bluetooth_prefer_usb: true
 #   null  -> auto: true when the USB device controller supports high speed or
 #            faster, false otherwise (recommended)
 roomcurve_ipod_gadget_high_speed: null
+
+# Optional USB audio input (ansible/usb-input.yml) shares USB0 with the iPod
+# output; only one mode can run at a time. A car head unit can power the Pi
+# through USB0 directly; for a low-power host such as a phone or TV box, use a
+# USB-C power/data splitter on USB0 to power the Pi separately, rather than
+# powering the Pi through USB1.
+# roomcurve_usb_input_source is left empty to auto-detect the gadget's
+# PipeWire source.
+# roomcurve_usb_input_source: ""
+# roomcurve_usb_input_product: "RoomCurve USB Input"

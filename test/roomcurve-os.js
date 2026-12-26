@@ -9,6 +9,15 @@ const read = (...p) => fs.readFileSync(path.join(root, ...p), 'utf8');
 
 const site = read('ansible', 'site.yml');
 const receiversPlay = read('ansible', 'receivers.yml');
+const ipodPlay = read('ansible', 'ipod.yml');
+const usbInputPlay = read('ansible', 'usb-input.yml');
+const ipodTasks = read('ansible', 'roles', 'roomcurve_ipod', 'tasks', 'main.yml');
+const ipodUnit = read('ansible', 'roles', 'roomcurve_ipod', 'templates', 'roomcurve-ipod.service.j2');
+const usbInputTasks = read('ansible', 'roles', 'roomcurve_usb_input', 'tasks', 'main.yml');
+const usbInputUnit = read('ansible', 'roles', 'roomcurve_usb_input', 'templates', 'roomcurve-usb-input.service.j2');
+const usbInputDaemon = read('ansible', 'roles', 'roomcurve_usb_input', 'files', 'roomcurve-usb-input');
+const usbInputMode = read('ansible', 'roles', 'roomcurve_usb_input', 'files', 'roomcurve-usb-mode');
+const usbInputDefaults = read('ansible', 'roles', 'roomcurve_usb_input', 'defaults', 'main.yml');
 const bluetoothTasks = read('ansible', 'roles', 'roomcurve_bluetooth', 'tasks', 'main.yml');
 const bluetoothUnit = read('ansible', 'roles', 'roomcurve_bluetooth', 'templates', 'roomcurve-bluetooth.service.j2');
 const bluetoothAlsa = read('ansible', 'roles', 'roomcurve_bluetooth', 'templates', 'roomcurve-pulse.conf.j2');
@@ -35,7 +44,38 @@ for (const role of ['roomcurve_base', 'roomcurve_audio', 'roomcurve_camilladsp',
 for (const [role, tag] of [['roomcurve_bluetooth', 'bluetooth'], ['roomcurve_airplay', 'airplay'], ['roomcurve_spotify', 'spotify']]) {
   assert.match(receiversPlay, new RegExp(`role: ${role}[\\s\\S]{0,80}tags: \\[${tag}\\]`), `receivers.yml includes ${role} under tag ${tag}`);
 }
-assert.doesNotMatch(site, /roomcurve_(bluetooth|airplay|spotify)/, 'site.yml does not enable receivers by default');
+assert.doesNotMatch(site, /roomcurve_(bluetooth|airplay|spotify|ipod|usb_input)/, 'site.yml does not enable optional receivers/outputs by default');
+
+// USB0 is a single USB device controller. The iPod output and the USB audio
+// input gadget are mutually exclusive modes; each role stops the other.
+assert.match(ipodPlay, /role: roomcurve_ipod[\s\S]{0,80}tags: \[ipod\]/);
+assert.match(usbInputPlay, /role: roomcurve_usb_input[\s\S]{0,80}tags: \[usb_input\]/);
+assert.match(ipodUnit, /Conflicts=roomcurve-usb-input\.service/);
+assert.match(usbInputUnit, /Conflicts=roomcurve-ipod\.service/);
+assert.match(usbInputUnit, /Requires=sys-kernel-config\.mount/);
+assert.match(usbInputUnit, /ExecStartPre=\/sbin\/modprobe -a \{\{ roomcurve_usb_input_otg_modules/);
+assert.match(usbInputDefaults, /- libcomposite/);
+assert.match(usbInputDefaults, /- usb_f_uac1/);
+assert.match(ipodTasks, /roomcurve-usb-input\.service[\s\S]{0,160}enabled: false[\s\S]{0,80}state: stopped/);
+assert.match(usbInputTasks, /roomcurve-ipod\.service[\s\S]{0,160}enabled: false[\s\S]{0,80}state: stopped/);
+assert.match(usbInputTasks, /modprobe -r g_ipod_gadget g_ipod_audio g_ipod_hid/);
+assert.match(usbInputTasks, /roomcurve_usb_input_udc_function[\s\S]{0,300}roomcurve_usb/);
+for (const txt of [usbInputMode]) {
+  assert.match(txt, /roomcurve-ipod\.service/);
+  assert.match(txt, /roomcurve-usb-input\.service/);
+  assert.match(txt, /modprobe -r g_ipod_gadget g_ipod_audio g_ipod_hid/);
+  assert.match(txt, /systemctl disable "\$IPOD_SERVICE"/);
+  assert.match(txt, /systemctl disable "\$INPUT_SERVICE"/);
+}
+assert.match(usbInputDaemon, /uac1\.usb0/);
+assert.match(usbInputDaemon, /c_chmask/);
+assert.match(usbInputDaemon, /p_chmask/);
+assert.match(usbInputDaemon, /parec/);
+assert.match(usbInputDaemon, /pacat/);
+assert.match(usbInputDaemon, /roomcurve_usb/);
+assert.match(read('ansible', 'README.md'), /ansible\/usb-input\.yml/);
+assert.match(read('ansible', 'README.md'), /roomcurve-usb-mode/);
+assert.match(read('ansible', 'IPOD.md'), /roomcurve-usb-mode/);
 assert.match(bluetoothTasks, /bluealsa-aplay|roomcurve-bluetooth\.service/);
 assert.match(bluetoothUnit, /bluealsa-aplay --pcm=\{\{ roomcurve_bluetooth_alsa_pcm \}\}/);
 assert.match(bluetoothUnit, /WantedBy=default\.target/);

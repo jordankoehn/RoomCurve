@@ -277,6 +277,10 @@ Requirements:
 - a USB OTG/peripheral port (a USB device controller in `/sys/class/udc`).
   On an Orange Pi Zero 2W that is USB0, the USB-C connector next to the
   antenna (USB1 and the expansion-board USB-A ports are host-only);
+- power: a car head unit normally powers the Pi through USB0 directly; if
+  using a low-power host such as a phone or TV box, use a USB-C power/data
+  splitter on USB0 to power the Pi separately (do not power the Pi through
+  USB1 while USB0 is the gadget port);
 - kernel headers for the running kernel (e.g. `linux-headers-current-sunxi64`
   on Armbian/DietPi) so the `ipod-gadget` modules can be built;
 - Audio input. Such as a RoomCurve's bluetooth receiver.
@@ -297,6 +301,67 @@ aplay -l                       # card iPodUSB
 
 See [IPOD.md](IPOD.md) for how it works (iAP conversation, phone control,
 audio routing) and the quirks of the car head units it targets.
+
+The iPod output uses the board's single USB device controller (USB0 on an
+Orange Pi Zero 2W), so it cannot run at the same time as the USB audio input
+below. Running `ipod.yml` stops and disables the USB input if it is installed.
+
+## Optional: USB audio input (USB DAC on USB0)
+
+`ansible/usb-input.yml` turns the USB OTG port into a **USB audio input**:
+the Pi presents itself to a phone or computer as a 48 kHz, 16-bit stereo USB
+Audio Class 1 DAC. Audio the host plays goes into the gadget's capture source,
+is forwarded to RoomCurve's virtual `roomcurve` sink, corrected by CamillaDSP,
+and leaves through the normal RoomCurve output device on another port (for
+example the USB DAC on USB1). It is a *receiver*, not an iPod output: the car
+still appears as a normal audio output device, not as an iPod.
+
+```bash
+ansible-playbook -i ansible/inventory/hosts.ini ansible/usb-input.yml
+```
+
+Requirements:
+
+- a USB OTG/peripheral port (a USB device controller in `/sys/class/udc`), on
+  an Orange Pi Zero 2W USB0, the USB-C connector next to the antenna;
+- the configfs gadget stack and UAC1 function (`libcomposite`, `usb_f_uac1`).
+
+On an Orange Pi Zero 2W, the host normally powers the Pi through USB0. A car
+head unit usually supplies enough power, so connecting USB0 directly to the
+car is fine. When connecting USB0 to a low-power host such as a phone or a TV
+box, **use a USB-C power/data splitter on USB0** to power the Pi separately
+from the host: the splitter injects 5V into USB0 while passing the USB data
+lines to the host, avoiding draining the host or browning out the Pi. Do not
+power the Pi through USB1 while a host is connected to USB0; that prevented
+the USB0 gadget from enumerating in testing.
+
+On the phone, set **USB Preferences → USB controlled by → Connected device**
+(this is Android's host mode; the option "This device" is device mode and
+will not enumerate the Pi as a USB DAC). The Pi appears as a USB audio output
+named **RoomCurve USB Input**.
+
+The iPod output and the USB audio input share the same single USB device
+controller and are mutually exclusive. `usb-input.yml` stops and disables
+`roomcurve-ipod.service` and unloads the `g_ipod` modules; `ipod.yml` stops and
+disables `roomcurve-usb-input.service`. If both roles are installed, switch
+modes on the target without rerunning Ansible:
+
+```bash
+sudo roomcurve-usb-mode input   # USB0 = USB audio input (USB DAC)
+sudo roomcurve-usb-mode ipod    # USB0 = iPod output
+sudo roomcurve-usb-mode status
+```
+
+Useful checks on the target:
+
+```bash
+sudo systemctl status roomcurve-usb-input
+sudo journalctl -u roomcurve-usb-input -f
+sudo cat /var/log/roomcurve-usb-input.log
+cat /sys/class/udc/*/state     # "configured" once the phone/computer is attached
+arecord -l                     # capture device UAC1Gadget
+sudo -u roomcurve env XDG_RUNTIME_DIR=/run/user/$(id -u roomcurve) pactl list short sources
+```
 
 ## Known limits and troubleshooting
 
@@ -354,6 +419,19 @@ audio routing) and the quirks of the car head units it targets.
   Verify the result with `/usr/local/bin/shairport-sync -V`; it should include
   `AirPlay2` and `pa`.
 - **iPod output problems:** see the troubleshooting section in [IPOD.md](IPOD.md).
+- **USB audio input problems:** verify the port is USB0, the phone is in
+  host mode (`USB controlled by: Connected device`), and the Pi has enough
+  power — use a USB-C power/data splitter on USB0 for a phone or TV box, and
+  do not power the Pi through USB1 while USB0 is connected to a host (see the
+  note above), then check
+  `cat /sys/class/udc/*/state` is `configured` and
+  `cat /sys/class/udc/*/function` is `roomcurve_usb`. If the UDC is busy or
+  the gadget is not bound, another gadget (usually the iPod output) may still
+  own USB0: run `sudo roomcurve-usb-mode status`, stop the conflicting service,
+  and unload `g_ipod_gadget g_ipod_audio g_ipod_hid`. The audio route to
+  RoomCurve needs the `roomcurve` sink, so start correction in the web UI; the
+  input daemon waits for the sink and connects when it appears. Check
+  `/var/log/roomcurve-usb-input.log` for `capture pipeline started`.
 - **Spotify receiver is not active:** verify network access to the Raspotify
   apt repository and Spotify, and check
   `journalctl _SYSTEMD_USER_UNIT=roomcurve-spotify.service -f`. The package's

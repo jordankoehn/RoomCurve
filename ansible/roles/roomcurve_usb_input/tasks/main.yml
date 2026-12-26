@@ -1,0 +1,154 @@
+---
+# --- Supported hardware / USB gadget checks -------------------------------
+- name: Find USB device controllers (UDC) for the USB audio input
+  ansible.builtin.find:
+    paths: /sys/class/udc
+    file_type: any
+    depth: 1
+  register: roomcurve_usb_input_udcs
+  changed_when: false
+  check_mode: false
+
+- name: Require a USB device controller (OTG port)
+  ansible.builtin.assert:
+    that:
+      - roomcurve_usb_input_udcs.matched >= 1
+    fail_msg: >-
+      No USB device controller (UDC) found in /sys/class/udc. The USB audio
+      input needs a USB OTG/peripheral port that can act as a device. On an
+      Orange Pi Zero 2W the gadget port is USB0, the USB-C connector next to
+      the antenna (USB1 and the expansion-board USB-A ports are host-only).
+    quiet: true
+
+- name: Check that the kernel has the UAC1 configfs gadget function
+  ansible.builtin.command:
+    cmd: /sbin/modprobe -n -a {{ roomcurve_usb_input_otg_modules | join(' ') }}
+  register: roomcurve_usb_input_modules_check
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Require the configfs USB gadget stack and UAC1 function
+  ansible.builtin.assert:
+    that:
+      - roomcurve_usb_input_modules_check.rc == 0
+    fail_msg: >-
+      The USB audio input needs the configfs USB gadget stack and the UAC1
+      function ({{ roomcurve_usb_input_otg_modules | join(', ') }}).  Use a
+      kernel built with CONFIG_USB_CONFIGFS and CONFIG_USB_CONFIGFS_F_UAC1.
+    quiet: true
+
+# The iPod output and the USB audio input both bind the same USB OTG UDC.
+# Stop and disable the iPod output before starting the input gadget; unload
+# the g_ipod modules too, because stopping the daemon alone leaves the
+# g_ipod gadget bound to the UDC.
+- name: Check for the iPod output unit
+  ansible.builtin.stat:
+    path: /etc/systemd/system/roomcurve-ipod.service
+  register: roomcurve_usb_input_ipod_unit
+
+- name: Stop and disable the iPod output (same USB OTG port)
+  ansible.builtin.systemd_service:
+    name: roomcurve-ipod.service
+    enabled: false
+    state: stopped
+  when:
+    - not ansible_check_mode
+    - roomcurve_usb_input_ipod_unit.stat.exists
+
+- name: Check whether the iPod gadget modules are loaded
+  ansible.builtin.command:
+    cmd: grep -q '^g_ipod_' /proc/modules
+  register: roomcurve_usb_input_ipod_modules_loaded
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - not ansible_check_mode
+    - roomcurve_usb_input_ipod_unit.stat.exists
+
+- name: Unload the iPod gadget modules after stopping the iPod output
+  ansible.builtin.command:
+    cmd: /sbin/modprobe -r g_ipod_gadget g_ipod_audio g_ipod_hid
+  changed_when: true
+  failed_when: false
+  when:
+    - not ansible_check_mode
+    - roomcurve_usb_input_ipod_unit.stat.exists
+    - roomcurve_usb_input_ipod_modules_loaded.rc == 0
+
+- name: Install the USB audio input daemon
+  ansible.builtin.copy:
+    src: roomcurve-usb-input
+    dest: /usr/local/bin/roomcurve-usb-input
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Restart RoomCurve USB audio input
+
+- name: Install the USB port mode switch helper
+  ansible.builtin.copy:
+    src: roomcurve-usb-mode
+    dest: /usr/local/bin/roomcurve-usb-mode
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install the USB audio input system unit
+  ansible.builtin.template:
+    src: roomcurve-usb-input.service.j2
+    dest: /etc/systemd/system/roomcurve-usb-input.service
+    owner: root
+    group: root
+    mode: "0644"
+  notify:
+    - Reload systemd for the USB audio input
+    - Restart RoomCurve USB audio input
+
+- name: Reload systemd after installing the USB audio input unit
+  ansible.builtin.command:
+    cmd: systemctl daemon-reload
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Enable and start the USB audio input
+  ansible.builtin.systemd_service:
+    name: roomcurve-usb-input.service
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+- name: Apply pending USB audio input changes
+  ansible.builtin.meta: flush_handlers
+
+- name: Check the USB audio input service
+  ansible.builtin.command:
+    cmd: systemctl is-active roomcurve-usb-input.service
+  register: roomcurve_usb_input_state
+  changed_when: false
+  failed_when: roomcurve_usb_input_state.rc != 0
+  when: not ansible_check_mode
+
+# The configfs gadget must be bound to a UDC; /sys/class/udc/*/function
+# reports the bound gadget name (roomcurve_usb).
+- name: Read the USB device controller function
+  ansible.builtin.shell:
+    cmd: cat /sys/class/udc/*/function
+  register: roomcurve_usb_input_udc_function
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Require the USB audio input gadget to be bound to the USB device controller
+  ansible.builtin.assert:
+    that:
+      - roomcurve_usb_input_udc_function.stdout is defined
+      - "'roomcurve_usb' in roomcurve_usb_input_udc_function.stdout"
+    fail_msg: >-
+      The USB device controller is not bound to the roomcurve_usb gadget
+      (function: {{ roomcurve_usb_input_udc_function.stdout | default('unreadable') | trim }}).
+      Check `systemctl status roomcurve-usb-input` and
+      `/var/log/roomcurve-usb-input.log`.
+    quiet: true
+  when: not ansible_check_mode

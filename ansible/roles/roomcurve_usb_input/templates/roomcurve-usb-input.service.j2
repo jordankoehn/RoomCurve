@@ -1,0 +1,34 @@
+# Managed by Ansible.
+[Unit]
+Description=RoomCurve USB audio input (UAC1 USB DAC gadget, USB0)
+Documentation=file:///usr/local/bin/roomcurve-usb-input
+DefaultDependencies=no
+Conflicts=roomcurve-ipod.service
+Requires=sys-kernel-config.mount
+After=sys-kernel-config.mount local-fs.target
+Before=sysinit.target
+
+[Service]
+Type=simple
+Environment=PYTHONUNBUFFERED=1
+Environment=ROOMCURVE_USER={{ roomcurve_user }}
+Environment=ROOMCURVE_USB_INPUT_LOG={{ roomcurve_usb_input_log }}
+Environment=ROOMCURVE_USB_INPUT_GADGET={{ roomcurve_usb_input_gadget }}
+Environment=ROOMCURVE_USB_INPUT_UDC={{ roomcurve_usb_input_udc }}
+Environment=ROOMCURVE_USB_INPUT_SINK={{ roomcurve_usb_input_sink }}
+Environment=ROOMCURVE_USB_INPUT_SOURCE={{ roomcurve_usb_input_source }}
+Environment=ROOMCURVE_USB_INPUT_RATE={{ roomcurve_usb_input_sample_rate }}
+Environment=ROOMCURVE_USB_INPUT_VENDOR_ID={{ roomcurve_usb_input_vendor_id }}
+Environment=ROOMCURVE_USB_INPUT_PRODUCT_ID={{ roomcurve_usb_input_product_id }}
+Environment="ROOMCURVE_USB_INPUT_MANUFACTURER={{ roomcurve_usb_input_manufacturer }}"
+Environment="ROOMCURVE_USB_INPUT_PRODUCT={{ roomcurve_usb_input_product }}"
+Environment=ROOMCURVE_USB_INPUT_SERIAL={{ roomcurve_usb_input_serial }}
+ExecStartPre=/sbin/modprobe -a {{ roomcurve_usb_input_otg_modules | join(' ') }}
+ExecStart=/usr/local/bin/roomcurve-usb-input
+Restart=always
+RestartSec=2
+StandardOutput=null
+StandardError=journal
+
+[Install]
+WantedBy=sysinit.target

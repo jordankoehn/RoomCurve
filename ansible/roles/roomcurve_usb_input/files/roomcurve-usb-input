@@ -1,0 +1,438 @@
+#!/usr/bin/env python3
+"""RoomCurve USB audio input (UAC1 USB DAC gadget).
+
+Presents the USB OTG port (USB0 on an Orange Pi Zero 2W) as a stereo USB
+audio device (USB Audio Class 1, 48 kHz, 16-bit) so a phone or computer can
+play its system audio into RoomCurve over USB.  The host sends audio to the
+gadget's capture endpoint; PipeWire exposes it as an ALSA capture source, and
+this daemon forwards that source into RoomCurve's virtual sink ("roomcurve")
+so CamillaDSP applies the room correction before the output gadget.
+
+The iPod output (roomcurve-ipod.service) uses the same single USB device
+controller, so the two modes are mutually exclusive: the roomcurve-usb-mode
+helper switches between them.
+"""
+
+import errno
+import os
+import pwd
+import signal
+import subprocess
+import sys
+import time
+
+LOG_PATH = os.environ.get("ROOMCURVE_USB_INPUT_LOG", "/var/log/roomcurve-usb-input.log")
+GADGET_DIR = os.environ.get("ROOMCURVE_USB_INPUT_GADGET", "/sys/kernel/config/usb_gadget/roomcurve_usb")
+UDC_DIR = os.environ.get("ROOMCURVE_USB_INPUT_UDC_DIR", "/sys/class/udc")
+UDC_PREFERRED = os.environ.get("ROOMCURVE_USB_INPUT_UDC", "")
+ROOMCURVE_USER = os.environ.get("ROOMCURVE_USER", "roomcurve")
+SINK = os.environ.get("ROOMCURVE_USB_INPUT_SINK", "roomcurve")
+SOURCE = os.environ.get("ROOMCURVE_USB_INPUT_SOURCE", "")
+SAMPLE_RATE = int(os.environ.get("ROOMCURVE_USB_INPUT_RATE", "48000"))
+CHANNELS = 2
+VID = os.environ.get("ROOMCURVE_USB_INPUT_VENDOR_ID", "0x1d6b")
+PID = os.environ.get("ROOMCURVE_USB_INPUT_PRODUCT_ID", "0x0104")
+MANUFACTURER = os.environ.get("ROOMCURVE_USB_INPUT_MANUFACTURER", "RoomCurve")
+PRODUCT = os.environ.get("ROOMCURVE_USB_INPUT_PRODUCT", "RoomCurve USB Input")
+SERIAL = os.environ.get("ROOMCURVE_USB_INPUT_SERIAL", "roomcurve-usb-input")
+FUNC_NAME = "uac1.usb0"
+
+# Capture pipeline settings.  The gadget is a USB Audio Class 1 device, so
+# 48 kHz / 16-bit stereo matches the roomcurve sink rate and CamillaDSP at
+# 48 kHz with no extra conversion stage.
+CAPTURE_LATENCY_MS = int(os.environ.get("ROOMCURVE_USB_INPUT_CAPTURE_LATENCY_MS", "50"))
+PLAYBACK_LATENCY_MS = int(os.environ.get("ROOMCURVE_USB_INPUT_PLAYBACK_LATENCY_MS", "100"))
+
+
+def log(msg):
+    line = "%s %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), msg)
+    try:
+        with open(LOG_PATH, "a") as f:
+            f.write(line)
+    except OSError:
+        pass
+    try:
+        sys.stderr.write(line)
+        sys.stderr.flush()
+    except OSError:
+        pass
+
+
+def write(path, value):
+    with open(path, "w") as f:
+        f.write(str(value) + "\n")
+
+
+def write_raw(path, value):
+    with open(path, "w") as f:
+        f.write(value)
+
+
+def read(path):
+    with open(path) as f:
+        return f.read().strip()
+
+
+def find_udc():
+    if UDC_PREFERRED:
+        if os.path.isdir(os.path.join(UDC_DIR, UDC_PREFERRED)):
+            return UDC_PREFERRED
+        raise OSError("configured USB device controller %r not found" % UDC_PREFERRED)
+    if not os.path.isdir(UDC_DIR):
+        raise OSError("no USB device controller directory %s" % UDC_DIR)
+    names = sorted(os.listdir(UDC_DIR))
+    for name in names:
+        if name.startswith("musb"):
+            return name
+    if names:
+        return names[0]
+    raise OSError("no USB device controller found in %s" % UDC_DIR)
+
+
+def udc_sysfs(udc, name):
+    return os.path.join(UDC_DIR, udc, name)
+
+
+def clean_gadget():
+    """Tear down our configfs gadget (idempotent)."""
+    if not os.path.isdir(GADGET_DIR):
+        return
+    udc_file = os.path.join(GADGET_DIR, "UDC")
+    if os.path.exists(udc_file):
+        try:
+            write_raw(udc_file, "\n")
+        except OSError:
+            pass
+    configs = os.path.join(GADGET_DIR, "configs")
+    if os.path.isdir(configs):
+        for cfg in os.listdir(configs):
+            cd = os.path.join(configs, cfg)
+            if not os.path.isdir(cd):
+                continue
+            for entry in os.listdir(cd):
+                p = os.path.join(cd, entry)
+                if os.path.islink(p):
+                    try:
+                        os.unlink(p)
+                    except OSError:
+                        pass
+            sd = os.path.join(cd, "strings")
+            if os.path.isdir(sd):
+                for lang in os.listdir(sd):
+                    try:
+                        os.rmdir(os.path.join(sd, lang))
+                    except OSError:
+                        pass
+                try:
+                    os.rmdir(sd)
+                except OSError:
+                    pass
+            try:
+                os.rmdir(cd)
+            except OSError:
+                pass
+        try:
+            os.rmdir(configs)
+        except OSError:
+            pass
+    funcs = os.path.join(GADGET_DIR, "functions")
+    if os.path.isdir(funcs):
+        for fn in os.listdir(funcs):
+            try:
+                os.rmdir(os.path.join(funcs, fn))
+            except OSError:
+                pass
+        try:
+            os.rmdir(funcs)
+        except OSError:
+            pass
+    sd = os.path.join(GADGET_DIR, "strings")
+    if os.path.isdir(sd):
+        for lang in os.listdir(sd):
+            try:
+                os.rmdir(os.path.join(sd, lang))
+            except OSError:
+                pass
+        try:
+            os.rmdir(sd)
+        except OSError:
+            pass
+    try:
+        os.rmdir(GADGET_DIR)
+    except OSError:
+        pass
+
+
+def build_gadget(udc):
+    """Create and bind a UAC1 capture-only (host -> Pi) gadget."""
+    clean_gadget()
+    os.makedirs(GADGET_DIR, exist_ok=True)
+    write(os.path.join(GADGET_DIR, "idVendor"), VID)
+    write(os.path.join(GADGET_DIR, "idProduct"), PID)
+    write(os.path.join(GADGET_DIR, "bcdUSB"), "0x0200")
+    write(os.path.join(GADGET_DIR, "bcdDevice"), "0x0100")
+    write(os.path.join(GADGET_DIR, "bDeviceClass"), "0")
+    write(os.path.join(GADGET_DIR, "bDeviceSubClass"), "0")
+    write(os.path.join(GADGET_DIR, "bDeviceProtocol"), "0")
+    write(os.path.join(GADGET_DIR, "bMaxPacketSize0"), "64")
+
+    strings = os.path.join(GADGET_DIR, "strings", "0x409")
+    os.makedirs(strings, exist_ok=True)
+    write_raw(os.path.join(strings, "serialnumber"), SERIAL)
+    write_raw(os.path.join(strings, "manufacturer"), MANUFACTURER)
+    write_raw(os.path.join(strings, "product"), PRODUCT)
+
+    cfg = os.path.join(GADGET_DIR, "configs", "c.1")
+    cfg_strings = os.path.join(cfg, "strings", "0x409")
+    os.makedirs(cfg_strings, exist_ok=True)
+    write_raw(os.path.join(cfg_strings, "configuration"), "USB Audio Input")
+    write(os.path.join(cfg, "MaxPower"), "250")
+
+    func = os.path.join(GADGET_DIR, "functions", FUNC_NAME)
+    os.makedirs(func, exist_ok=True)
+    # c_* is the host -> gadget audio stream (the Pi's capture source).  p_*
+    # (gadget -> host playback) is disabled: this gadget is input only.
+    write(os.path.join(func, "c_chmask"), (1 << CHANNELS) - 1)
+    write(os.path.join(func, "c_srate"), SAMPLE_RATE)
+    write(os.path.join(func, "c_ssize"), "2")
+    write(os.path.join(func, "c_mute_present"), "0")
+    write(os.path.join(func, "c_volume_present"), "0")
+    write(os.path.join(func, "p_chmask"), "0")
+    write(os.path.join(func, "p_srate"), SAMPLE_RATE)
+    write(os.path.join(func, "p_ssize"), "2")
+    write(os.path.join(func, "req_number"), "16")
+
+    link = os.path.join(cfg, FUNC_NAME)
+    if not os.path.islink(link):
+        os.symlink(func, link)
+
+    write(os.path.join(GADGET_DIR, "UDC"), udc)
+    state = read(udc_sysfs(udc, "state"))
+    log("bound UDC %s (state=%s, function=%s)" %
+        (udc, state, read(udc_sysfs(udc, "function"))))
+
+
+def roomcurve_user():
+    try:
+        return pwd.getpwnam(ROOMCURVE_USER)
+    except KeyError:
+        raise OSError("RoomCurve user %r not found" % ROOMCURVE_USER)
+
+
+def roomcurve_env():
+    pw = roomcurve_user()
+    env = dict(os.environ)
+    env["XDG_RUNTIME_DIR"] = "/run/user/%d" % pw.pw_uid
+    env["PULSE_SERVER"] = "unix:/run/user/%d/pulse/native" % pw.pw_uid
+    env["HOME"] = pw.pw_dir
+    return env
+
+
+def run_as_roomcurve(cmd, timeout=5):
+    env = roomcurve_env()
+    full = ["runuser", "-u", ROOMCURVE_USER, "--"] + cmd
+    try:
+        r = subprocess.run(full, env=env, stdout=subprocess.PIPE,
+                           stderr=subprocess.PIPE, timeout=timeout)
+        return r.returncode, r.stdout.decode(errors="replace"), \
+            r.stderr.decode(errors="replace")
+    except Exception as e:
+        return -1, "", str(e)
+
+
+def pulse_sinks():
+    rc, out, _ = run_as_roomcurve(["pactl", "list", "short", "sinks"])
+    if rc != 0:
+        return set()
+    return {line.split("\t")[1] for line in out.splitlines()
+            if len(line.split("\t")) >= 2}
+
+
+def pulse_sources():
+    rc, out, _ = run_as_roomcurve(["pactl", "list", "short", "sources"])
+    if rc != 0:
+        return []
+    names = []
+    for line in out.splitlines():
+        parts = line.split("\t")
+        if len(parts) >= 2:
+            names.append(parts[1])
+    return names
+
+
+def find_source(udc):
+    """Pick the PipeWire source created for the UAC1 gadget.
+
+    WirePlumber names the ALSA node after the UDC platform device
+    (e.g. alsa_input.platform-musb-hdrc.4.auto.stereo-fallback).  An explicit
+    ROOMCURVE_USB_INPUT_SOURCE overrides discovery.
+    """
+    sources = pulse_sources()
+    if SOURCE:
+        return SOURCE if SOURCE in sources else None
+    exact = "alsa_input.platform-%s.stereo-fallback" % udc
+    if exact in sources:
+        return exact
+    for name in sources:
+        if name.startswith("alsa_input.platform-") and "musb" in name:
+            return name
+    candidates = [n for n in sources
+                  if n.startswith("alsa_input.platform-")
+                  and n.endswith(".stereo-fallback")]
+    if len(candidates) == 1:
+        return candidates[0]
+    return None
+
+
+class Pipeline:
+    """parec (UAC1 capture source) -> pacat (roomcurve virtual sink)."""
+
+    def __init__(self, source):
+        self.source = source
+        self.rec = None
+        self.play = None
+
+    def start(self):
+        env = roomcurve_env()
+        common = [
+            "runuser", "-u", ROOMCURVE_USER, "--",
+        ]
+        source = os.environ.get("ROOMCURVE_USB_INPUT_SOURCE") or self.source
+        rec_cmd = common + [
+            "parec",
+            "--client-name=RoomCurve USB Input",
+            "--stream-name=USB Audio Input",
+            "--device=" + source,
+            "--format=s16le",
+            "--rate=%d" % SAMPLE_RATE,
+            "--channels=%d" % CHANNELS,
+            "--raw",
+            "--latency-msec=%d" % CAPTURE_LATENCY_MS,
+        ]
+        play_cmd = common + [
+            "pacat",
+            "--playback",
+            "--client-name=RoomCurve USB Input",
+            "--stream-name=USB Audio Input",
+            "--device=" + SINK,
+            "--format=s16le",
+            "--rate=%d" % SAMPLE_RATE,
+            "--channels=%d" % CHANNELS,
+            "--raw",
+            "--latency-msec=%d" % PLAYBACK_LATENCY_MS,
+        ]
+        self.rec = subprocess.Popen(
+            rec_cmd, env=env, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=True)
+        self.play = subprocess.Popen(
+            play_cmd, env=env, stdin=self.rec.stdout,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True)
+        self.rec.stdout.close()
+        log("capture pipeline started: %s -> %s" % (source, SINK))
+
+    def alive(self):
+        return (self.rec is not None and self.play is not None
+                and self.rec.poll() is None and self.play.poll() is None)
+
+    def stop(self):
+        for p in (self.rec, self.play):
+            if p is None:
+                continue
+            if p.poll() is None:
+                try:
+                    os.killpg(p.pid, signal.SIGTERM)
+                except OSError:
+                    pass
+        for p in (self.rec, self.play):
+            if p is None:
+                continue
+            try:
+                p.wait(timeout=2)
+            except Exception:
+                try:
+                    os.killpg(p.pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    p.wait(timeout=1)
+                except Exception:
+                    pass
+        if self.rec is not None or self.play is not None:
+            log("capture pipeline stopped")
+        self.rec = None
+        self.play = None
+
+
+class UsbInputDaemon:
+    def __init__(self):
+        self.stop = False
+        self.udc = None
+        self.pipeline = None
+        self.last_wait_log = 0.0
+
+    def wait_message(self, msg):
+        now = time.time()
+        if now - self.last_wait_log >= 10.0:
+            self.last_wait_log = now
+            log(msg)
+
+    def run_once(self):
+        self.udc = find_udc()
+        build_gadget(self.udc)
+        log("waiting for the RoomCurve sink and the UAC1 capture source")
+        while not self.stop:
+            if self.pipeline is not None and not self.pipeline.alive():
+                self.pipeline.stop()
+                self.pipeline = None
+                log("capture pipeline exited; restarting")
+            if self.pipeline is None:
+                if SINK not in pulse_sinks():
+                    self.wait_message("RoomCurve sink %r is not available yet" % SINK)
+                else:
+                    source = find_source(self.udc)
+                    if not source:
+                        self.wait_message("UAC1 capture source is not available yet")
+                    else:
+                        try:
+                            self.pipeline = Pipeline(source)
+                            self.pipeline.start()
+                        except Exception as e:
+                            self.pipeline = None
+                            log("cannot start capture pipeline: %s" % e)
+            time.sleep(0.5)
+
+    def run(self):
+        while not self.stop:
+            try:
+                self.run_once()
+            except Exception as e:
+                log("error: %s; retrying" % e)
+                time.sleep(2.0)
+            finally:
+                if self.pipeline is not None:
+                    self.pipeline.stop()
+                    self.pipeline = None
+                try:
+                    clean_gadget()
+                except Exception as e:
+                    log("gadget cleanup failed: %s" % e)
+
+
+def main():
+    daemon = UsbInputDaemon()
+
+    def on_signal(signum, frame):
+        daemon.stop = True
+
+    signal.signal(signal.SIGTERM, on_signal)
+    signal.signal(signal.SIGINT, on_signal)
+    log("roomcurve-usb-input starting (pid %d)" % os.getpid())
+    try:
+        daemon.run()
+    finally:
+        log("roomcurve-usb-input stopped")
+
+
+if __name__ == "__main__":
+    main()

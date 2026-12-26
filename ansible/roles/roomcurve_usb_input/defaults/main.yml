@@ -1,0 +1,32 @@
+---
+roomcurve_user: roomcurve
+roomcurve_usb_input_log: /var/log/roomcurve-usb-input.log
+
+# RoomCurve USB audio input: a UAC1 USB DAC gadget on the USB OTG port.
+# The host (a phone or computer) plays its audio into the gadget; PipeWire
+# exposes the gadget's ALSA card as a capture source, which this role forwards
+# into the RoomCurve virtual sink for CamillaDSP.
+#
+# The iPod output (roomcurve_ipod / roomcurve-ipod.service) uses the same
+# single USB device controller.  The two modes are mutually exclusive; use
+# `roomcurve-usb-mode ipod|input` on the target to switch.
+roomcurve_usb_input_sink: roomcurve
+# Empty = auto-detect the PipeWire source created for the UAC1 gadget
+# (alsa_input.platform-<udc>.stereo-fallback).  Set it explicitly if needed.
+roomcurve_usb_input_source: ""
+roomcurve_usb_input_sample_rate: 48000
+
+# USB identity advertised to the host.  Linux Foundation generic USB audio
+# device; the product string is what the phone shows in its audio output list.
+roomcurve_usb_input_vendor_id: "0x1d6b"
+roomcurve_usb_input_product_id: "0x0104"
+roomcurve_usb_input_manufacturer: RoomCurve
+roomcurve_usb_input_product: RoomCurve USB Input
+roomcurve_usb_input_serial: roomcurve-usb-input
+
+# Configfs gadget path and the kernel modules it needs.
+roomcurve_usb_input_gadget: /sys/kernel/config/usb_gadget/roomcurve_usb
+roomcurve_usb_input_udc: ""
+roomcurve_usb_input_otg_modules:
+  - libcomposite
+  - usb_f_uac1

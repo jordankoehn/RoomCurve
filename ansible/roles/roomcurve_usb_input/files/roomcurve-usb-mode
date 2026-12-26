@@ -1,0 +1,66 @@
+#!/bin/sh
+# Switch the single USB OTG port (USB0 on an Orange Pi Zero 2W) between the
+# iPod output gadget and the USB audio input (UAC1 USB DAC) gadget.  Both
+# gadgets need the same USB device controller, so only one mode can run.
+set -eu
+
+IPOD_SERVICE=roomcurve-ipod.service
+INPUT_SERVICE=roomcurve-usb-input.service
+
+usage() {
+    echo "Usage: $0 ipod|input|status" >&2
+    exit 2
+}
+
+require_root() {
+    if [ "$(id -u)" -ne 0 ]; then
+        echo "Run as root (sudo $0 $1)" >&2
+        exit 1
+    fi
+}
+
+stop_both() {
+    systemctl stop "$INPUT_SERVICE" 2>/dev/null || true
+    systemctl stop "$IPOD_SERVICE" 2>/dev/null || true
+}
+
+unload_ipod_modules() {
+    # Stopping the daemon closes /dev/iap0, but g_ipod stays bound to the UDC
+    # until its kernel modules are unloaded.
+    modprobe -r g_ipod_gadget g_ipod_audio g_ipod_hid 2>/dev/null || true
+}
+
+case "${1:-}" in
+    ipod)
+        require_root "$1"
+        if [ ! -f "/etc/systemd/system/$IPOD_SERVICE" ]; then
+            echo "iPod output is not installed (run ansible/ipod.yml first)" >&2
+            exit 1
+        fi
+        stop_both
+        systemctl disable "$INPUT_SERVICE" 2>/dev/null || true
+        systemctl enable "$IPOD_SERVICE"
+        systemctl start "$IPOD_SERVICE"
+        echo "USB0 is now the iPod output"
+        ;;
+    input)
+        require_root "$1"
+        if [ ! -f "/etc/systemd/system/$INPUT_SERVICE" ]; then
+            echo "USB audio input is not installed (run ansible/usb-input.yml first)" >&2
+            exit 1
+        fi
+        stop_both
+        unload_ipod_modules
+        systemctl disable "$IPOD_SERVICE" 2>/dev/null || true
+        systemctl enable "$INPUT_SERVICE"
+        systemctl start "$INPUT_SERVICE"
+        echo "USB0 is now the USB audio input"
+        ;;
+    status)
+        echo "iPod output:      $(systemctl is-active "$IPOD_SERVICE" 2>/dev/null || true) (enabled: $(systemctl is-enabled "$IPOD_SERVICE" 2>/dev/null || true))"
+        echo "USB audio input:  $(systemctl is-active "$INPUT_SERVICE" 2>/dev/null || true) (enabled: $(systemctl is-enabled "$INPUT_SERVICE" 2>/dev/null || true))"
+        ;;
+    *)
+        usage
+        ;;
+esac

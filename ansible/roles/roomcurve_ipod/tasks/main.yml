@@ -141,6 +141,20 @@
     mode: "0755"
   notify: Restart RoomCurve iPod output
 
+- name: Check for the USB audio input unit (same USB OTG port)
+  ansible.builtin.stat:
+    path: /etc/systemd/system/roomcurve-usb-input.service
+  register: roomcurve_ipod_usb_input_unit
+
+- name: Stop and disable the USB audio input (same USB OTG port)
+  ansible.builtin.systemd_service:
+    name: roomcurve-usb-input.service
+    enabled: false
+    state: stopped
+  when:
+    - not ansible_check_mode
+    - roomcurve_ipod_usb_input_unit.stat.exists
+
 - name: Install the iPod output system unit
   ansible.builtin.template:
     src: roomcurve-ipod.service.j2

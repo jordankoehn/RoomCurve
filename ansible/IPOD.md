@@ -19,6 +19,17 @@ Installation instructions are in [README.md](README.md).
   (`/sys/class/udc`), the configfs gadget stack (`libcomposite`), a UDC that
   supports high speed, and that `g_ipod` ends up bound to the UDC (the port is
   in device/gadget mode). It fails the playbook otherwise.
+  USB0 is a single device controller: it can present either the iPod gadget or
+  the USB audio input gadget (`ansible/usb-input.yml`), not both at once.
+  Running `ipod.yml` stops and disables `roomcurve-usb-input.service`; after
+  both are installed, `sudo roomcurve-usb-mode ipod|input|status` switches the
+  port without rerunning Ansible. In gadget mode the host powers the Orange
+  Pi Zero 2W through USB0. A car head unit normally supplies enough power, so
+  connecting USB0 directly to the car is fine. For a low-power host such as a
+  phone or TV box, use a **USB-C power/data splitter on USB0** to power the Pi
+  separately and avoid draining or browning out the host. Powering the Pi
+  through USB1 while a host is connected to USB0 prevented USB0 enumeration
+  in testing.
 - **Kernel modules** (`g_ipod_hid`, `g_ipod_audio`, `g_ipod_gadget`). They
   come from the [ipod-gadget](https://github.com/oandrew/ipod-gadget)
   project. The role clones `roomcurve_ipod_gadget_repo` at `roomcurve_ipod_gadget_version`
