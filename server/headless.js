@@ -72,6 +72,7 @@ function serverCfg(opts) {
 }
 const lanIps = () => Object.values(os.networkInterfaces()).flat()
   .filter(a => a && a.family === 'IPv4' && !a.internal).map(a => a.address);
+const uptimeSeconds = () => { try { return parseFloat(fs.readFileSync('/proc/uptime', 'utf8')); } catch (e) { return 0; } };
 
 /* ---------- eventi verso tutti i browser collegati (Server-Sent Events) / events to all connected browsers ---------- */
 const clients = new Set();
@@ -741,8 +742,30 @@ function startHeadless(opts) {
   const injectHtml = '<script>window.__RC_BOOT=' + JSON.stringify(boot).replace(/</g, '\\u003c') + ';</script>' +
     '<script src="cabina.js"></script>';
 
+  // RoomCurve OS image has no screen: for 15 minutes after power-on the bare
+  // http://roomcurve.local page redirects to the UI with the code already
+  // filled in, from the home network only (home network check is in
+  // createBrowserServer). Afterwards the visitor is asked to power-cycle.
+  // The image service sets ROOMCURVE_WELCOME=1; normal Ansible/Debian
+  // installs keep returning 403 without the code.
+  const welcomePage = (status, text, extra) => ({
+    status,
+    extra,
+    html: '<!doctype html><meta name=viewport content="width=device-width"><title>RoomCurve</title>' +
+      '<body style="font:18px sans-serif;max-width:32em;margin:3em auto;padding:0 1em">' + text
+  });
+  const welcome = isRoomcurveOs() && process.env.ROOMCURVE_WELCOME === '1' ? (q, u) => {
+    if (q.method !== 'GET' || u.pathname !== '/' || u.searchParams.has('k')) return null;
+    if (Number(uptimeSeconds()) > 15 * 60) {
+      return welcomePage(403, 'Switch the machine off and on, then open this page within 15 minutes.' +
+        '<p>Spegni e riaccendi la macchina, poi apri questa pagina entro 15 minuti.');
+    }
+    return { redirect: '/?k=' + encodeURIComponent(key) };
+  } : null;
+
   const srv = createBrowserServer({
     root: APP_DIR, key, fullApp: true, indexFile: 'index.html', injectHtml, log,
+    welcome,
     handleRequest,
     handleUpgrade: proxyCamilla
   });
