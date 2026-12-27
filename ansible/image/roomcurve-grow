@@ -1,4 +1,9 @@
 #!/bin/sh
-# Use the whole stick, disk or card. Runs at every start: does nothing when there is no free space left.
+# Use the whole stick, disk or card. The first-boot service removes the trailing
+# setup partition before this runs; on later boots there is simply no free space.
 S=$(findmnt -no SOURCE /); D=/dev/$(lsblk -no PKNAME "$S" | head -1); N=$(cat /sys/class/block/$(basename "$S")/partition)
-growpart "$D" "$N"; resize2fs "$S"; exit 0
+partx -u "$D" >/dev/null 2>&1 || true
+udevadm settle --timeout=5 >/dev/null 2>&1 || true
+growpart "$D" "$N" || true
+resize2fs "$S" || true
+exit 0

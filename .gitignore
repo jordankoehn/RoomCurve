@@ -4,6 +4,7 @@ engine/bin/
 engine/obj/
 build-log.txt
 build-ok.txt
+out/
 test/out/
 ansible/inventory/hosts.ini
 ansible/group_vars/all.yml

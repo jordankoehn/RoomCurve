@@ -1,6 +1,6 @@
 [Unit]
 Description=RoomCurve OS: use the whole disk
-After=local-fs.target
+After=local-fs.target roomcurve-firstboot.service
 [Service]
 Type=oneshot
 ExecStart=/usr/local/bin/roomcurve-grow
