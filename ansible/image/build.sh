@@ -405,6 +405,84 @@ finalize_rootfs() {
   L=
 }
 
+shrink_rootfs() {
+  # Minimize the raw image. The first boot grows the root filesystem back to
+  # the whole card or disk through roomcurve-grow.
+  local slack_mib=${ROOMCURVE_SHRINK_SLACK_MIB:-256}
+  local loop part_start old_part_size table_label geom
+  local block_size fs_blocks slack_blocks new_blocks part_bytes new_part_size
+  local root_end img_sectors
+
+  case $slack_mib in
+    ''|*[!0-9]*)
+      echo "ROOMCURVE_SHRINK_SLACK_MIB must be a non-negative integer" >&2
+      exit 2
+      ;;
+  esac
+
+  loop=$(losetup -fP --show "$IMG")
+  udevadm settle --timeout=5 || true
+  e2fsck -fy "${loop}p$ROOT" || true
+  resize2fs -M "${loop}p$ROOT"
+
+  block_size=$(dumpe2fs -h "${loop}p$ROOT" 2>/dev/null |
+    awk -F: '/^Block size:/ {gsub(/[ \t]/, "", $2); print $2}')
+  fs_blocks=$(dumpe2fs -h "${loop}p$ROOT" 2>/dev/null |
+    awk -F: '/^Block count:/ {gsub(/[ \t]/, "", $2); print $2}')
+  if [ -z "$block_size" ] || [ -z "$fs_blocks" ]; then
+    echo "could not read root filesystem size after shrink" >&2
+    exit 1
+  fi
+  slack_blocks=$(( slack_mib * 1024 * 1024 / block_size ))
+  new_blocks=$(( fs_blocks + slack_blocks ))
+  if [ "$new_blocks" -gt "$fs_blocks" ]; then
+    resize2fs "${loop}p$ROOT" "$new_blocks"
+  fi
+  e2fsck -fy "${loop}p$ROOT" || true
+  losetup -d "$loop"
+
+  geom=$(python3 - "$IMG" "$ROOT" <<'PY'
+import json, subprocess, sys
+img, root = sys.argv[1], int(sys.argv[2])
+table = json.loads(subprocess.check_output(['sfdisk', '-J', img]))['partitiontable']
+parts = table.get('partitions', [])
+rootpart = next((p for p in parts if p.get('node') == f'{img}{root}'), None)
+if rootpart is None:
+    rootpart = next((p for p in parts if str(p.get('node', '')).endswith(str(root))), None)
+if rootpart is None:
+    sys.exit(f'root partition {root} not found')
+root_end = int(rootpart['start']) + int(rootpart['size'])
+for p in parts:
+    if p is rootpart:
+        continue
+    if int(p['start']) + int(p['size']) > root_end:
+        sys.exit('root partition is not the last partition; cannot shrink image')
+print(table.get('label', ''), int(rootpart['start']), int(rootpart['size']))
+PY
+  ) || exit 1
+  read -r table_label part_start old_part_size <<< "$geom"
+
+  part_bytes=$(( new_blocks * block_size ))
+  new_part_size=$(( (part_bytes + 511) / 512 ))
+  new_part_size=$(( (new_part_size + 2047) / 2048 * 2048 ))
+  if [ "$new_part_size" -ge "$old_part_size" ]; then
+    echo "refusing to shrink root partition: new size $new_part_size >= current $old_part_size" >&2
+    exit 1
+  fi
+
+  printf 'size=%s\n' "$new_part_size" |
+    sfdisk --force --no-reread --no-tell-kernel -N "$ROOT" "$IMG"
+  root_end=$(( part_start + new_part_size ))
+  if [ "$table_label" = gpt ]; then
+    # Leave room for the backup GPT header, then move it to the new end.
+    img_sectors=$(( root_end + 2048 ))
+    truncate -s $(( img_sectors * 512 )) "$IMG"
+    sgdisk -e "$IMG" >/dev/null
+  else
+    truncate -s $(( root_end * 512 )) "$IMG"
+  fi
+}
+
 find_loop_partition() {
   local loop=$1 start=$2 p
   for p in "$loop"p*; do
@@ -471,6 +549,7 @@ main() {
   configure_network_services
   clean_rootfs
   finalize_rootfs
+  shrink_rootfs
   add_setup_partition
   publish_image
 }
