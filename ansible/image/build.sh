@@ -101,8 +101,18 @@ prepare_build_container() {
     mv "$R/usr/lib/tmpfiles.d/sys-kernel-debug.conf" "$W/sys-kernel-debug.conf"
   fi
 
-  # Cross-architecture test builds can inject a small preload helper so
-  # systemd's /proc/self/fd exec works under qemu-user binfmt.
+  # Cross-architecture builds under qemu-user need a small preload helper so
+  # systemd's /proc/self/fd executor and SO_PEERGROUPS behave like native.
+  if [ -z "${ROOMCURVE_CROSS_EXEC_SO:-}" ] && [ "$KIND" != amd64 ] && [ "$(uname -m)" != aarch64 ]; then
+    if ! command -v clang >/dev/null || ! command -v ld.lld >/dev/null; then
+      echo "cross-arch arm64 build needs clang and lld (or set ROOMCURVE_CROSS_EXEC_SO)" >&2
+      exit 1
+    fi
+    ROOMCURVE_CROSS_EXEC_SO=$W/roomcurve-crossexec.so
+    clang --target=aarch64-linux-gnu -shared -fPIC -nostdlib -fuse-ld=lld \
+      -Wl,-soname,roomcurve-crossexec.so -o "$ROOMCURVE_CROSS_EXEC_SO" \
+      "$SRC/ansible/image/roomcurve-crossexec.c"
+  fi
   if [ -n "${ROOMCURVE_CROSS_EXEC_SO:-}" ]; then
     install -m755 "$ROOMCURVE_CROSS_EXEC_SO" "$R/usr/lib/roomcurve-crossexec.so"
     echo /usr/lib/roomcurve-crossexec.so > "$R/etc/ld.so.preload"
