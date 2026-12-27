@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y systemd-container cloud-guest-utils gdisk zerofree xz-utils
+      - run: sudo apt-get update && sudo apt-get install -y systemd-container cloud-guest-utils gdisk dosfstools zerofree xz-utils
       - run: sudo bash ansible/image/build.sh ${{ matrix.k }} "$PWD/out"
       - name: Accensione in una macchina virtuale da chiavetta USB, con scheda audio USB finta (UEFI e BIOS)
         if: matrix.k == 'amd64'
