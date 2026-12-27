@@ -118,19 +118,6 @@
       {{ roomcurve_base_linger_file.stat.exists
          or ((roomcurve_base_linger_result.rc | default(1)) == 0) }}
 
-# DietPi masks systemd-logind and does not ship libpam-systemd, so loginctl
-# linger cannot work there. Start user@<uid> from a normal system unit at boot
-# instead, with a per-UID drop-in that clears PAMName.
-- name: Install the user manager drop-in for systems without logind
-  ansible.builtin.template:
-    src: user@.service.conf.j2
-    dest: "/etc/systemd/system/user@{{ roomcurve_uid }}.service.d/roomcurve.conf"
-    owner: root
-    group: root
-    mode: "0644"
-  register: roomcurve_user_manager_dropin
-  when: not (roomcurve_base_use_linger | bool)
-
 # A systemd user manager is not root and has no capabilities of its own, so a
 # user unit's AmbientCapabilities= (needed for roomcurve_server_port below
 # 1024, e.g. 80) fails with "Failed to apply ambient capabilities (before UID
@@ -145,6 +132,19 @@
     owner: root
     group: root
     mode: "0755"
+
+# DietPi masks systemd-logind and does not ship libpam-systemd, so loginctl
+# linger cannot work there. Start user@<uid> from a normal system unit at boot
+# instead, with a per-UID drop-in that clears PAMName.
+- name: Install the user manager drop-in for systems without logind
+  ansible.builtin.template:
+    src: user@.service.conf.j2
+    dest: "/etc/systemd/system/user@{{ roomcurve_uid }}.service.d/roomcurve.conf"
+    owner: root
+    group: root
+    mode: "0644"
+  register: roomcurve_user_manager_dropin
+  when: not (roomcurve_base_use_linger | bool)
 
 - name: Allow the RoomCurve user manager to delegate CAP_NET_BIND_SERVICE
   ansible.builtin.copy:
