@@ -23,7 +23,6 @@ ROOT=
 ESP=
 BOOT_MOUNT=
 IMAGE_NAME=$KIND
-ARMBIAN_RELEASE=26.11.0-trunk.137
 mkdir -p "$R" "$OUT"
 
 container_nsenter() {
@@ -85,7 +84,7 @@ download_base_image() {
         fi
       else
         IFS=$'\t' read -r url sha256 file slug asset_board <<< "$(
-          python3 "$SRC/ansible/image/armbian-board.py" "$board" "$ARMBIAN_RELEASE"
+          python3 "$SRC/ansible/image/armbian-board.py" "$board"
         )"
         echo "Armbian board: $asset_board ($file)"
         curl -fsSL -o "$W/$file" "$url"
@@ -106,7 +105,50 @@ download_base_image() {
   esac
 }
 
+validate_base_image() {
+  if [ "$KIND" = armbian ]; then
+    python3 - "$IMG" <<'PY'
+import json, subprocess, sys
+img = sys.argv[1]
+table = json.loads(subprocess.check_output(['sfdisk', '-J', img]))['partitiontable']
+parts = table.get('partitions', [])
+if table.get('label') != 'dos' or len(parts) != 1:
+    print('Armbian base must have a single MBR partition', file=sys.stderr)
+    sys.exit(1)
+if str(parts[0].get('type', '')).lower() not in ('83', '0x83'):
+    print('Armbian base partition 1 is not Linux ext4', file=sys.stderr)
+    sys.exit(1)
+PY
+  fi
+}
+
+verify_rootfs_architecture() {
+  local want=$TARGET_ARCH
+  [ -n "$want" ] || return 0
+  python3 - "$R" "$want" <<'PY'
+import os, struct, sys
+root, want = sys.argv[1], sys.argv[2]
+expected = {'arm64': 183, 'x86_64': 62}[want]
+for rel in ('usr/bin/bash', 'bin/bash', 'usr/bin/dash', 'bin/dash', 'usr/bin/busybox', 'bin/busybox'):
+    path = os.path.join(root, rel)
+    try:
+        with open(path, 'rb') as f:
+            h = f.read(20)
+    except OSError:
+        continue
+    if h[:4] == b'\x7fELF' and len(h) >= 20:
+        machine = struct.unpack('<H', h[18:20])[0]
+        if machine != expected:
+            print(f'base image architecture mismatch: expected {want}, found ELF machine {machine}', file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
+print('could not determine base image architecture', file=sys.stderr)
+sys.exit(1)
+PY
+}
+
 mount_base_rootfs() {
+  validate_base_image
   truncate -s 7G "$IMG"
   if [ "$KIND" = amd64 ]; then sgdisk -e "$IMG"; fi
   growpart "$IMG" "$ROOT"
@@ -117,6 +159,7 @@ mount_base_rootfs() {
   if [ -n "$ESP" ]; then
     mount "${L}p$ESP" "$R$BOOT_MOUNT"
   fi
+  verify_rootfs_architecture
   grep PRETTY "$R/etc/os-release"
 }
 
