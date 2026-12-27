@@ -267,8 +267,11 @@ const camMode=()=>!!D&&D.eng.kind==='camilla';
 const ENG=o=>camMode()?window.CamEngine.cmd(o):X.engine(o);
 // dove suonano misure e prove: con CamillaDSP passano dalla scheda virtuale (il DSP va in passante durante le misure)
 // con l'uscita esclusiva o ASIO la scheda vera è occupata dal motore: anche le misure passano dalla scheda virtuale, con il DSP in passante
-// uscita codificata AC3 / E-AC-3 (sperimentale, solo motore di Windows, impianto fino al 5.1): anche le misure passano dalla scheda virtuale e dal codificatore
-const bitsOn=()=>!!D&&!camMode()&&(D.eng.bits==='ac3'||D.eng.bits==='eac3')&&D.dsp.layout!=='7.1';
+// uscita codificata AC3 / E-AC-3 (sperimentale, solo motore di Windows) e ottica su Linux (AC3 o automatica stereo PCM / 5.1 AC3),
+// impianto fino al 5.1: anche le misure passano dalla scheda virtuale e dal codificatore.
+// Encoded AC3 / E-AC-3 output (experimental, Windows engine only) and optical output on Linux (AC3 or automatic
+// stereo PCM / 5.1 AC3), layouts up to 5.1: measurements also pass through the virtual sink and encoder.
+const bitsOn=()=>!!D&&D.dsp.layout!=='7.1'&&((!camMode()&&(D.eng.bits==='ac3'||D.eng.bits==='eac3'))||(typeof PLAT!=='undefined'&&PLAT==='linux'&&camMode()&&(D.eng.bits==='ac3'||D.eng.bits==='auto')));
 const viaVirt=()=>camMode()||(D.eng.mode||'exclusive')!=='shared'||bitsOn();
 const measSink=()=>viaVirt()?D.eng.inName:D.eng.outName;
 function camDefaults(){const c=D.cam,P=window.CinemaCamilla.PRESETS,pr=PLAT==='darwin'?P.mac:PLAT==='win32'?P.win:P.linux;
@@ -430,6 +433,26 @@ function renderAsioMap(){const pan=$('#asioMapPanel');if(!pan)return;const show=
  const over=map.map((o,k)=>o>=drvCh?names[k]:null).filter(Boolean),w=$('#asioMapWarn');
  if(w){w.hidden=!over.length;w.textContent=over.length?`Attenzione: ${over.join(', ')} ${over.length>1?'sono':'è'} su un'uscita oltre quelle della scheda (${drvCh}): quella cassa non suonerà.`:''}
  const m=$('#asioMapMore');if(m&&over.length)m.open=true}   // se qualcosa non va, le uscite si aprono da sole
+// Show the encoded-output selector only where supported (Linux CamillaDSP or
+// Windows native engine), hide platform-specific choices and refresh its note.
+function renderBits(){
+ const row=$('#bitRow'),eb=$('#eBits'),bn=$('#bitNote');if(!row||!eb)return;
+ const linux=PLAT==='linux',show=(linux&&camMode())||(PLAT==='win32'&&!camMode()&&D.eng.kind==='native');
+ row.hidden=!show;if(!show)return;
+ const e3=eb.querySelector('option[value="eac3"]'),ea=eb.querySelector('option[value="auto"]');
+ if(e3){e3.hidden=linux;e3.disabled=linux}
+ if(ea){ea.hidden=!linux;ea.disabled=!linux}
+ // Migrate options that do not exist on the current platform.
+ let changed=false;
+ if(linux&&D.eng.bits==='eac3'){D.eng.bits='ac3';changed=true}
+ if(!linux&&D.eng.bits==='auto'){D.eng.bits='';changed=true}
+ eb.value=D.eng.bits||'';if(changed)save();
+ const s71=D.dsp.layout==='7.1';eb.disabled=s71&&!D.eng.bits;
+ if(bn){
+  bn.hidden=!s71&&!D.eng.bits;
+  if(linux)bn.textContent=s71?'Disponibile solo con un impianto fino al 5.1: AC3 qui porta al massimo 5.1 canali.':D.eng.bits==='auto'?'Automatico: lo stereo esce in PCM e il 5.1 in AC3 sull\'uscita ottica scelta qui sopra. Cambia da solo con una breve pausa; impianto fino al 5.1, niente 7.1 né Atmos.':D.eng.bits?'Codificato: l\'uscita scelta sopra deve essere quella ottica collegata all\'amplificatore. RoomCurve corregge il 5.1 e lo manda in AC3 sull\'uscita ottica; impianto fino al 5.1. Aggiunge circa 100–150 ms di ritardo. Sperimentale: se senti scatti o silenzio, rimettilo su Spenta.':'Per gli amplificatori che accettano solo audio compresso e non il multicanale PCM: RoomCurve corregge il 5.1 e lo manda codificato in AC3 sull\'uscita ottica scelta qui sopra. Aggiunge circa 100–150 ms di ritardo. Solo 5.1: niente 7.1 né Atmos.';
+  else bn.textContent=s71?'Disponibile solo con un impianto fino al 5.1: AC3 ed E-AC-3 qui portano al massimo 5.1 canali.':D.eng.bits?'Codificato: l\'uscita scelta sopra deve essere quella ottica o HDMI collegata all\'amplificatore. Il collegamento è sempre esclusivo; ASIO e condiviso non si usano. Aggiunge circa 100–150 ms di ritardo, già contati nel ritardo da dare al lettore video. Sperimentale: se senti scatti o silenzio, rimettilo su Spenta.':'Per gli amplificatori che accettano solo audio compresso e non il multicanale PCM: RoomCurve corregge il 5.1 e lo manda codificato sull\'uscita scelta qui sopra (ottica o HDMI collegata all\'amplificatore), sempre in modo esclusivo. Aggiunge circa 100–150 ms di ritardo. Solo 5.1: niente 7.1 né Atmos.'}
+}
 function renderDevs(){if(camMode()){renderCam();return}const R=E.devs;
  const opt=(sel,pick)=>R.map(d=>`<option value="${esc(d.id)}"${d.id===sel?' selected':''}>${esc(d.name)} · ${d.ch} canali · ${(d.rate/1000).toFixed(1)} kHz</option>`).join('');
  // scelta automatica solo alla prima configurazione: se la scheda scelta è scollegata si aspetta lei, non si cambia uscita da soli
@@ -448,8 +471,7 @@ function renderDevs(){if(camMode()){renderCam();return}const R=E.devs;
  const AS=E.asio||[],rec=asioFor(D.eng.outName,AS);
  if(!D.eng.modeSet&&rec&&D.eng.mode!=='asio'){D.eng.mode='asio';D.eng.asio=rec;save()}
  const md=D.eng.mode||'exclusive';$('#eMode').value=md;$('#asioRow').hidden=md!=='asio'||bitsOn();$('#eMode').disabled=bitsOn();renderAsioMap();
- {const eb=$('#eBits'),bn=$('#bitNote');if(eb){const s71=D.dsp.layout==='7.1';eb.value=D.eng.bits||'';eb.disabled=s71&&!D.eng.bits;
-  if(bn){bn.hidden=!s71&&!D.eng.bits;bn.textContent=s71?'Disponibile solo con un impianto fino al 5.1: AC3 ed E-AC-3 qui portano al massimo 5.1 canali.':D.eng.bits?'Codificato: l\'uscita scelta sopra deve essere quella ottica o HDMI collegata all\'amplificatore. Il collegamento è sempre esclusivo; ASIO e condiviso non si usano. Aggiunge circa 100–150 ms di ritardo, già contati nel ritardo da dare al lettore video. Sperimentale: se senti scatti o silenzio, rimettilo su Spenta.':'Per gli amplificatori che accettano solo audio compresso e non il multicanale PCM: RoomCurve corregge il 5.1 e lo manda codificato sull\'uscita scelta qui sopra (ottica o HDMI collegata all\'amplificatore), sempre in modo esclusivo. Aggiunge circa 100–150 ms di ritardo. Solo 5.1: niente 7.1 né Atmos.'}}}
+ renderBits();
  $('#eAsio').innerHTML=AS.length?(directAsio()&&!AS.includes(D.eng.asio)?'<option value="">— '+esc(D.eng.asio||'ASIO')+' —</option>':'')+AS.map(n=>`<option${n===D.eng.asio?' selected':''}>${esc(n)}</option>`).join(''):'<option value="">nessun driver ASIO installato</option>';
  const vi=R.find(d=>d.id===D.eng.in);let msg='';
  const vb=renderVbc();
@@ -512,7 +534,7 @@ function renderCam(){const b=$('#camBox');if(!b||!camMode())return;const c=D.cam
   <div class="row" style="margin:0"><input id="cPath" value="${esc(c.path)}" placeholder="cercato da solo (PATH, cartella home…)" style="flex:1;min-width:200px"><button data-a="cam-pick">Scegli…</button><button data-a="url" data-u="https://github.com/HEnquist/camilladsp/releases/tag/v4.1.3">Scarica</button></div>
   <div class="row" style="margin:6px 0 0"><button data-a="cam-yml">Esporta per CamillaDSP (.yml)</button></div></details>
   <p class="note">${hint}</p><p class="note adv">Con CamillaDSP "All Channels" riconosce da solo lo stereo e i film 5.1 su impianto 7.1, come su Windows.</p>${L.msg?`<p class="note bad">${esc(L.msg)}</p>`:''}${L.spreads&&c.backend==='Pulse'?'<p class="note bad">Questo Linux usa il vecchio PulseAudio, che manda da solo la musica stereo a tutte le casse. Per tenerla davanti aggiungi la riga <b>remixing-use-all-sink-channels = no</b> al file ~/.config/pulse/daemon.conf e riavvia il computer. Con PipeWire non serve.</p>':''}`;
- $('#eMsg').innerHTML=E.err?errHtml(explain(E.err)):'';$('#eMsg').classList.toggle('errbox',!!E.err);const vr=$('#vbcRow');if(vr)vr.hidden=true}
+ $('#eMsg').innerHTML=E.err?errHtml(explain(E.err)):'';$('#eMsg').classList.toggle('errbox',!!E.err);const vr=$('#vbcRow');if(vr)vr.hidden=true;renderBits()}
 // stato del driver VB-CABLE (manca o guasto): chiesto a Windows una volta sola
 let VBC=null,vbcAsk=false;function checkVbc(){if(vbcAsk||!X.vbcableStatus)return;vbcAsk=true;X.vbcableStatus().then(v=>{VBC=v||'unknown';renderDevs()}).catch(()=>{VBC='unknown';renderDevs()})}
 function camPick(id){const c=D.cam;c.playback=id;const d=(CAMDEV&&CAMDEV.playback||[]).find(x=>x.id===id);if(d&&d.ch)c.outCh=d.ch>=8?8:d.ch>=6?6:2;camDefaults();save();renderCam();if(E.running)startEngine();else tryAuto()}
@@ -1234,7 +1256,7 @@ document.addEventListener('change',e=>{const t=e.target;
  if(t.dataset&&t.dataset.asioMap!=null){const k=+t.dataset.asioMap,v=+t.value,map=asioMapNow().slice();
    if(v>=0&&map.some((o,j)=>j!==k&&o===v)){toast('Quell\'uscita è già usata da un\'altra cassa: scegli un\'uscita libera');renderAsioMap();return}
    map[k]=v;D.eng.asioMap=map;save();renderAsioMap();if(E.running)startEngine();toast('Uscite ASIO salvate');return}
- if(t.id==='eBits'){D.eng.bits=t.value||'';save();renderDevs();if(E.running)startEngine();return}
+ if(t.id==='eBits'){D.eng.bits=t.value||'';save();renderBits();renderDevs();if(E.running)startEngine();return}
  if(t.id==='asioDirect'){
   D.eng.asioDirect=t.checked;D.eng.modeSet=true;
   save();renderDevs();if(E.running)stopEngine();return

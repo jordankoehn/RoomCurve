@@ -1821,7 +1821,12 @@ Object.assign(window.RC_I18N_DE,{
 "Il file scaricato non è quello atteso e non l'ho aperto: scaricalo a mano dal sito ufficiale.": "Die geladene Datei ist nicht die erwartete und wurde nicht geöffnet: Lade sie selbst von der offiziellen Seite.",
 "Installazione annullata: per installare VB-CABLE bisogna rispondere Sì alla richiesta di Windows.": "Installation abgebrochen: Um VB-CABLE zu installieren, musst du die Windows-Abfrage mit Ja bestätigen.",
 "L'installazione di VB-CABLE non è partita: riprova, oppure scaricalo a mano dal sito ufficiale.": "Die Installation von VB-CABLE ist nicht gestartet: Versuche es noch einmal oder lade es selbst von der offiziellen Seite.",
-"Controllo le schede audio…": "Soundkarten werden geprüft…",
+"Controllo le schede audio…": "Soundkarten werden geprüft…"
+});
+Object.assign(window.RC_I18N_EN_EXTRA, {
+"Disponibile solo con un impianto fino al 5.1: AC3 qui porta al massimo 5.1 canali.":"Available only with a system up to 5.1: AC3 here carries at most 5.1 channels.",
+"Codificato: l'uscita scelta sopra deve essere quella ottica collegata all'amplificatore. RoomCurve corregge il 5.1 e lo manda in AC3 sull'uscita ottica; impianto fino al 5.1. Aggiunge circa 100–150 ms di ritardo. Sperimentale: se senti scatti o silenzio, rimettilo su Spenta.":"Encoded: the output chosen above must be the optical output connected to the amplifier. RoomCurve corrects the 5.1 and sends it as AC3 on the optical output; system up to 5.1. It adds about 100–150 ms of delay. Experimental: if you hear clicks or silence, set it back to Off.",
+"Per gli amplificatori che accettano solo audio compresso e non il multicanale PCM: RoomCurve corregge il 5.1 e lo manda codificato in AC3 sull'uscita ottica scelta qui sopra. Aggiunge circa 100–150 ms di ritardo. Solo 5.1: niente 7.1 né Atmos.":"For amplifiers that accept only compressed audio and not multichannel PCM: RoomCurve corrects the 5.1 and sends it encoded as AC3 on the optical output chosen above. It adds about 100–150 ms of delay. 5.1 only: no 7.1 or Atmos."
 });
 Object.assign(window.RC_I18N_EN_EXTRA, {"(meno ritardo, possibili interruzioni)": "(lower latency, possible dropouts)"});
 Object.assign(window.RC_I18N_DE, {"(meno ritardo, possibili interruzioni)": "(geringere Latenz, mögliche Aussetzer)"});
@@ -1865,7 +1870,6 @@ Object.assign(window.RC_I18N_DE,{
   "{} Hz ha un punteggio migliore, ma si perdono altri {} dB di volume (limite +1 dB). Adesso: {} dB; proposta: {} dB di volume perso. Applicare comunque? Puoi ripristinare gli incroci precedenti.":"{} Hz hat eine bessere Bewertung, erfordert aber weitere {} dB Pegelabsenkung (Grenze +1 dB). Aktuell: {} dB; Vorschlag: {} dB Pegelabsenkung. Trotzdem übernehmen? Du kannst die vorherigen Trennfrequenzen wiederherstellen.",
   "Migliora":"Besser", "Peggiora":"Schlechter", "Invariato":"Unverändert", "Non disponibile":"Nicht verfügbar"
 });
-
 Object.assign(window.RC_I18N_EN_EXTRA, {
   "Normalizza il volume nel downmix": "Normalize volume on downmix",
   "Normalizza il volume nel downmix (solo uscita stereo): quando un segnale multicanale viene ridotto a stereo, abbassa tutto il mix quanto basta perché la somma dei canali non superi il livello d'ingresso, mantenendo i rapporti tra centrale, frontali e sub; la musica stereo in 2.0 e 2.1 resta al suo livello. I dialoghi più chiari agiscono sul centrale anche nel downmix stereo.": "Normalize volume on downmix (stereo output only): when a multichannel signal is folded to stereo, lowers the whole mix just enough that the sum of channels does not exceed the input level, keeping the balance between centre, fronts and sub; stereo music in 2.0 and 2.1 keeps its level. Clearer dialogue also boosts the centre in the stereo downmix."
@@ -1873,4 +1877,8 @@ Object.assign(window.RC_I18N_EN_EXTRA, {
 Object.assign(window.RC_I18N_DE, {
   "Normalizza il volume nel downmix": "Lautstärke beim Downmix normalisieren",
   "Normalizza il volume nel downmix (solo uscita stereo): quando un segnale multicanale viene ridotto a stereo, abbassa tutto il mix quanto basta perché la somma dei canali non superi il livello d'ingresso, mantenendo i rapporti tra centrale, frontali e sub; la musica stereo in 2.0 e 2.1 resta al suo livello. I dialoghi più chiari agiscono sul centrale anche nel downmix stereo.": "Lautstärke beim Downmix normalisieren (nur Stereoausgabe): wenn ein Mehrkanalsignal auf Stereo gefaltet wird, senkt es den ganzen Mix so weit ab, dass die Summe der Kanäle den Eingangspegel nicht übersteigt, und erhält dabei das Verhältnis zwischen Center, Front und Sub; Stereomusik in 2.0 und 2.1 behält ihren Pegel. Klarere Dialoge verstärken die Mitte auch im Stereo-Downmix."
+});
+Object.assign(window.RC_I18N_EN_EXTRA, {
+"Automatico: stereo in PCM, 5.1 in AC3":"Automatic: stereo PCM, 5.1 AC3",
+"Automatico: lo stereo esce in PCM e il 5.1 in AC3 sull'uscita ottica scelta qui sopra. Cambia da solo con una breve pausa; impianto fino al 5.1, niente 7.1 né Atmos.":"Automatic: stereo goes out as PCM and 5.1 as AC3 on the optical output chosen above. It switches by itself with a short pause; system up to 5.1, no 7.1 or Atmos."
 });

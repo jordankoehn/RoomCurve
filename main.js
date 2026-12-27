@@ -366,6 +366,7 @@ ipcMain.handle('quit',() => { quitting = true; app.quit(); });
 
 /* ---------- CamillaDSP (Linux, macOS, e Windows se scelto): il programma esterno che elabora il suono ---------- */
 const Pulse = require('./app/pulse-linux.js');
+const SpdifCards = require('./app/spdif-cards.js');
 let cam = null, camWanted = false, camArgs = null, camRestarts = 0, camT0 = 0;
 const camDir = () => path.join(userDir(), 'camilladsp');
 const exeName = IS_WIN ? 'camilladsp.exe' : 'camilladsp';
@@ -377,11 +378,51 @@ function camFind(pref) {
     .concat(String(process.env.PATH || '').split(path.delimiter).filter(Boolean).map(d => path.join(d, exeName)));
   return c.find(p => p && isFile(p)) || null;
 }
-function camStart(exe, port) {
-  camStop(); camWanted = true; camArgs = [exe, port]; camT0 = Date.now();
+// Optical PCM/AC-3 options are handled directly on ALSA and need the card
+// released from PipeWire and its HID/profile prepared before CamillaDSP starts.
+const isOpticalOpts = o => !!(o && (o.bitstream === 'ac3' || o.bitstream === 'pcm'));
+// Stop CamillaDSP, reset the card's optical routing and wait briefly for the
+// process to exit before restoring the PipeWire card profile.
+async function stopCamWait() {
+  camWanted = false;
+  try { SpdifCards.disable(); } catch (e) {}
+  const c = cam; cam = null;
+  if (c) await new Promise(res => {
+    let done = false; const fin = () => { if (done) return; done = true; res(); };
+    try { c.once('exit', fin); } catch (e) { return fin(); }
+    Pulse.stop(c, quitting); setTimeout(fin, 900);
+  });
+  try { Pulse.restoreCard(); } catch (e) {}
+}
+// Start CamillaDSP. For optical output, resolve the card, temporarily take it
+// off PipeWire, switch the CM6206 HID/S-PDIF route and generate the ALSA config.
+async function camStart(exe, port, opts) {
+  await stopCamWait(); camWanted = true; camArgs = [exe, port, opts || null]; camT0 = Date.now();
+  let bit = null;
+  if (isOpticalOpts(opts)) {
+    const mode = opts.bitstream === 'pcm' ? 'pcm' : 'ac3', name = mode === 'pcm' ? 'PCM ottico' : 'AC3';
+    try { Pulse.restoreCard(); } catch (e) {}
+    try { bit = await Pulse.bitstreamTarget(opts); } catch (e) { bit = { ok: false, msg: e.message }; }
+    if (!bit.ok) { log('[camilladsp] ' + name + ': ' + bit.msg); send('cam', { ev: 'error', msg: 'Uscita ' + name + ' non disponibile: ' + bit.msg }); camWanted = false; return false; }
+    if (bit.warning) log('[camilladsp] ' + bit.warning);
+    const rel = Pulse.releaseCard(bit);
+    if (!rel.ok) {
+      log('[camilladsp] ' + name + ': libero la scheda da PipeWire: ' + (rel.msg || 'errore'));
+      send('cam', { ev: 'error', msg: 'Uscita ' + name + ' non disponibile: ' + (rel.msg || 'scheda occupata da PipeWire') });
+      camWanted = false; return false;
+    }
+    const en = SpdifCards.enable(bit, mode);
+    if (!en.ok) {
+      Pulse.restoreCard();
+      const why = en.error || 'controllo HID del CM6206 non trovato';
+      log('[camilladsp] CM6206 uscita ottica: ' + why);
+      send('cam', { ev: 'error', msg: 'Uscita ' + name + ' non disponibile: ' + why });
+      camWanted = false; return false;
+    }
+  }
   // -w: aspetta la configurazione dal websocket (la manda l'interfaccia); solo su questo PC (127.0.0.1)
-  try { cam = spawn(exe, ['-w', '-p', String(port), '-a', '127.0.0.1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: Pulse.camEnv(camDir()) }); }
-  catch (e) { send('cam', { ev: 'error', msg: e.message }); return false; }
+  try { cam = spawn(exe, ['-w', '-p', String(port), '-a', '127.0.0.1'], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: Pulse.camEnv(camDir(), bit && bit.ok ? { ac3Card: bit.card, a52: bit.a52, opticalCard: bit.card, opticalDevice: bit.device } : null) }); }
+  catch (e) { if (bit && bit.ok) { SpdifCards.disable(); Pulse.restoreCard(); } send('cam', { ev: 'error', msg: e.message }); return false; }
   const lg = d => String(d).split(/\r?\n/).filter(l => l && !Pulse.noisy(l)).forEach(l => { log('[camilladsp] ' + l.slice(0, 400)); if (/ERROR|panicked/i.test(l) && !Pulse.echo(l)) send('cam', { ev: 'log', msg: Pulse.plain(l).slice(0, 300) }); });
   cam.stdout.on('data', lg); cam.stderr.on('data', lg);
   cam.on('error', e => { log('[camilladsp] ' + e.message); send('cam', { ev: 'error', msg: e.message }); });
@@ -393,10 +434,21 @@ function camStart(exe, port) {
   log('[camilladsp] avviato ' + exe + ' porta ' + port);
   return true;
 }
-function camStop() { camWanted = false; if (cam) { Pulse.stop(cam, quitting); cam = null; } }
+// Stop CamillaDSP and undo optical card changes: reset HID routing, then
+// restore the saved PipeWire card profile once the process exits.
+function camStop() {
+  camWanted = false;
+  try { SpdifCards.disable(); } catch (e) {}
+  const c = cam; cam = null;
+  if (c) {
+    let done = false; const fin = () => { if (done) return; done = true; try { Pulse.restoreCard(); } catch (e) {} };
+    try { c.once('exit', fin); } catch (e) { return fin(); }
+    Pulse.stop(c, quitting); setTimeout(fin, 900);
+  } else { try { Pulse.restoreCard(); } catch (e) {} }
+}
 ipcMain.handle('cam-find', (e, pref) => camFind(pref));
-ipcMain.handle('cam-start', (e, exe, port) => camStart(exe, port || 1234));
-ipcMain.handle('cam-stop', () => { camStop(); return true; });
+ipcMain.handle('cam-start', (e, exe, port, opts) => camStart(exe, port || 1234, opts || null));
+ipcMain.handle('cam-stop', async () => { await stopCamWait(); return true; });
 ipcMain.handle('cam-running', () => !!cam);
 ipcMain.handle('cam-pick', async () => {
   const r = await openDialog({ title: T('Dov\'è il programma camilladsp?', 'Where is the camilladsp program?', 'Wo ist das Programm camilladsp?'), properties: ['openFile'] });

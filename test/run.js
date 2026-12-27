@@ -1440,10 +1440,45 @@ require('./stanza.js')(ok);
         const BS = require('fs').readFileSync(require('path').join(__dirname, '../engine/Bitstream.cs'), 'utf8');
         const PG = require('fs').readFileSync(require('path').join(__dirname, '../engine/Program.cs'), 'utf8');
         const bo = AJ5.match(/const bitsOn=\(\)=>[^\n]*/)[0];
-        const B = (eng, layout, cam) => new Function('D', 'camMode', bo + ';return bitsOn()')({ eng, dsp: { layout } }, () => cam);
+        const B = (eng, layout, cam, plat = 'win32') => new Function('D', 'camMode', 'PLAT', bo + ';return bitsOn()')({ eng, dsp: { layout } }, () => cam, plat);
         ok(!B({}, '5.1', false) && B({ bits: 'ac3' }, '5.1', false) && B({ bits: 'eac3' }, '5.1', false) && !B({ bits: 'ac3' }, '7.1', false) && !B({ bits: 'ac3' }, '5.1', true) && !B({ bits: 'dts' }, '5.1', false), 'uscita codificata: solo AC3/E-AC-3, solo motore di Windows, solo fino al 5.1, spenta di serie');
+        ok(B({ bits: 'ac3' }, '5.1', true, 'linux') && !B({ bits: 'eac3' }, '5.1', true, 'linux') && !B({ bits: 'ac3' }, '7.1', true, 'linux') && !B({ bits: 'ac3' }, '5.1', true, 'darwin') && !B({ bits: 'ac3' }, '5.1', true, 'linux.nope'), 'Linux/CamillaDSP: solo AC3 5.1, non E-AC-3 né 7.1 né macOS');
+        ok(B({ bits: 'auto' }, '5.1', true, 'linux') && !B({ bits: 'auto' }, '7.1', true, 'linux') && !B({ bits: 'auto' }, '5.1', false, 'linux') && !B({ bits: 'auto' }, '5.1', true, 'win32'), 'Linux/CamillaDSP: automatico stereo PCM / 5.1 AC3, solo su Linux CamillaDSP e fino al 5.1');
+        const CE5 = require('fs').readFileSync(require('path').join(__dirname, '../app/camengine.js'), 'utf8'), CA5 = require('fs').readFileSync(require('path').join(__dirname, '../app/camilla.js'), 'utf8'), PL5 = require('fs').readFileSync(require('path').join(__dirname, '../app/pulse-linux.js'), 'utf8'), HD5 = require('fs').readFileSync(require('path').join(__dirname, '../server/headless.js'), 'utf8'), MN5 = require('fs').readFileSync(require('path').join(__dirname, '../main.js'), 'utf8'), CM5 = require('fs').readFileSync(require('path').join(__dirname, '../app/cm6206.js'), 'utf8');
+        const SC5 = require('../app/spdif-cards.js'), PM5 = require('../app/pulse-linux.js');
+        ok(/const ac3On =/.test(CE5) && /bitstream: 'ac3'/.test(CE5) && /enable_rate_adjust: direct \|\|/.test(CA5) && /device: 'rc_a52'/.test(CA5) && /device: 'rc_optical'/.test(CA5) && /AsyncSinc/.test(CA5), 'Linux AC3: CamillaDSP usa l\'uscita a52 (rc_a52) e PCM ottico (rc_optical) con rate adjust e resampler');
+        ok(/function releaseCard\(/.test(PL5) && /function restoreCard\(/.test(PL5) && /type a52/.test(PL5) && /iec958:CARD=/.test(PL5) && /function hasIec958/.test(PL5) && /function sinkAlsa/.test(PL5), 'Linux AC3: la scheda esce da PipeWire per l\'a52 e poi torna; il target si ricava dalla scheda vera e verifica IEC958');
+        ok(/releaseCard\(bit\)/.test(HD5) && /restoreCard\(\)/.test(HD5) && /releaseCard\(bit\)/.test(MN5) && /restoreCard\(\)/.test(MN5) && /SpdifCards\.enable\(bit, mode\)/.test(HD5) && /SpdifCards\.enable\(bit, mode\)/.test(MN5) && /SpdifCards\.disable\(\)/.test(HD5) && /SpdifCards\.disable\(\)/.test(MN5), 'Linux AC3: server e programma liberano la scheda, accendono il profilo della scheda e ripristinano tutto');
+        ok(SC5.profileFor({ components: 'USB0d8c:0102', card: 'ICUSBAUDIO7D' }).id === 'cm6206-hid' && SC5.profileFor({ components: 'USB0d8c:0102', card: 'ICUSBAUDIO7D' }).needsHid && SC5.profileFor({ components: 'USB08bb:2704', card: 'DAC' }).id === 'alsa-iec958' && /PCM2704/.test(SC5.profileFor({ components: 'USB08bb:2704', card: 'DAC' }).warning), 'profili schede: CM6206 con HID, altre schede IEC958 generiche (con avviso PCM2704)');
+        ok(PM5.a52Options({ bitrate: 448 }).bitrate === 448 && /bitrate 448/.test(PM5.a52Conf('DAC', { bitrate: 448 })) && /iec958:CARD=DAC,DEV=0/.test(PM5.opticalConf('DAC', '0')), 'a52 e PCM ottico: opzioni e scheda configurabili');
+        ok(/function setOptical\(mode\)/.test(CM5) && /mode === 'ac3'/.test(CM5) && /mode === 'pcm'/.test(CM5) && /0x8000/.test(CM5) && /0x0002/.test(CM5) && /function setAc3\(on\)/.test(CM5) && /readReg\(fd, 0\)/.test(CM5), 'CM6206: il registro HID passa a S/PDIF master (AC3 o PCM) e torna al DAC analogico');
+        ok(/normBitstream/.test(HD5) && /bitstream: bs/.test(HD5) && /bitstream: bitOpts\(\)/.test(CE5), 'Linux AC3: l\'ultima correzione ricorda uscita codificata, PCM ottico e modalità automatica');
+        ok(/bitDet/.test(CE5) && /CC\.detectDownmixStereo\(bitDet, inp, AUTO_TICK_MS\)/.test(CE5) && !/AUTO_CH_THRESHOLD/.test(CE5) && /applyAutoBitSwitch/.test(CE5) && /bitstream: 'pcm'/.test(CE5), 'automatico: usa lo stesso rilevamento stereo/multicanale del downmix per PCM ottico / AC3');
+        { // uscita a 6 canali ma sorgente stereo: deve restare PCM; il multicanale resta AC3 anche nei passaggi L/R o in pausa
+          // 6 output channels but a stereo source: stay on PCM; multichannel stays on AC-3 through L/R-only passages and pauses
+          const CAM = require('../app/camilla.js');
+          const pcmBase = { samplerate: 48000, chunksize: 1024, bridge: true, bitstream: 'pcm', capture: { type: 'Pulse', device: 'roomcurve.monitor', channels: 6 }, playback: { type: 'Pulse', device: 'sink', channels: 6 }, inOrder: 'wav', outOrder: 'wav' };
+          const ac3Low = CAM.pulseOpts({ ...pcmBase, bitstream: 'ac3' }, true), pcmLow = CAM.pulseOpts(pcmBase, true);
+          ok(ac3Low.chunksize === 2048 && ac3Low.playback.device === 'rc_a52' && pcmLow.chunksize === 1024 && pcmLow.playback.device === 'rc_optical', 'AC3 ottico: blocchi almeno 2048 anche col bridge a 1024 (a52 va in Broken pipe con 1024); il PCM ottico resta a 1024');
+          const fn = CE5.match(/  function stepAutoBitstream\(inp\) \{[\s\S]*?\n  \}/)[0];
+          const auto = new Function('CC', 'autoMode', 'measuringNow', 'AUTO_TICK_MS', `
+            let autoBitMode = 'pcm', bitDet = { stereo: true, silentMs: 0 };
+            ${fn}
+            return { step: stepAutoBitstream, mode: () => autoBitMode };
+          `)(CAM, () => true, () => false, 100);
+          const st = [0.5, 0.5, 0, 0, 0, 0, 0, 0], mc = [0.5, 0.5, 0.4, 0, 0, 0, 0, 0], sil = [0, 0, 0, 0, 0, 0, 0, 0];
+          let sw = false; for (let i = 0; i < 30; i++) sw = auto.step(st) || sw;
+          ok(!sw && auto.mode() === 'pcm', 'automatico con 6 canali d\'uscita e stereo in riproduzione: resta PCM');
+          ok(auto.step(mc) === true && auto.mode() === 'ac3', 'automatico: il centrale attivo passa ad AC3');
+          for (let i = 0; i < 50; i++) sw = auto.step(st) || sw;
+          ok(!sw && auto.mode() === 'ac3', 'automatico: 5 s di soli L/R restano AC3');
+          for (let i = 0; i < 20; i++) auto.step(sil);
+          ok(auto.mode() === 'ac3' && auto.step(sil) === false, 'automatico: 2 s di silenzio da soli non tornano PCM');
+          ok(auto.step(st) === true && auto.mode() === 'pcm', 'automatico: dopo 2 s di silenzio lo stereo torna PCM');
+        }
+        ok(/function renderBits\(/.test(AJ5) && /e3\.hidden=linux/.test(AJ5) && /ea\.hidden=!linux/.test(AJ5) && /Amplificatore che accetta solo audio compresso/.test(IH5) && /option value="auto"/.test(IH5), 'Linux AC3: opzione visibile solo col motore giusto, E-AC-3 nascosto e automatico disponibile su Linux');
         ok(/bitstream:bitsOn\(\)\?D\.eng\.bits:''\}\)/.test(AJ5) && /const viaVirt=\(\)=>camMode\(\)\|\|\(D\.eng\.mode\|\|'exclusive'\)!=='shared'\|\|bitsOn\(\);/.test(AJ5), 'codificato: il motore lo riceve all\'avvio e le misure passano dalla scheda virtuale');
-        ok(/<div class="adv bitrow" id="bitRow">/.test(IH5) && /<option value="ac3">Sì, con AC3 5\.1/.test(IH5) && /<option value="eac3">Sì, con E-AC-3 5\.1 · solo HDMI/.test(IH5) && !/Dolby/.test(IH5 + AJ5.match(/bitNote[^\n]*/)[0]), 'opzione in Esperto, con i nomi AC3 ed E-AC-3 e senza marchi');
+        ok(/<div class="adv bitrow" id="bitRow">/.test(IH5) && /<option value="ac3">Sì, con AC3 5\.1/.test(IH5) && /<option value="auto">Automatico: stereo in PCM, 5\.1 in AC3/.test(IH5) && /<option value="eac3">Sì, con E-AC-3 5\.1 · solo HDMI/.test(IH5) && !/Dolby/.test(IH5 + AJ5.match(/bitNote[^\n]*/)[0]), 'opzione in Esperto, con i nomi AC3, E-AC-3 e automatico e senza marchi');
         ok(/if \(bitsCodec != null\)\s*\{\s*try \{ warn = OpenBitstream\(\); mode = bitsCodec; \}/.test(EN) && /if \(bitsCodec == null && mode == "exclusive"\)/.test(EN) && /if \(bitsCodec == null && mode == "shared"\)/.test(EN), 'motore: il percorso PCM (esclusivo, ASIO, condiviso) resta quello di prima quando il codificato è spento');
         ok(/"-c:a", codec == "eac3" \? "eac3" : "ac3"/.test(BS) && /"-f", "spdif", "pipe:1"/.test(BS) && /0000000a-0cea-0010-8000-00aa00389b71/.test(BS) && /00000092-0000-0010-8000-00aa00389b71/.test(BS), 'motore: AC3 ed E-AC-3 in IEC 61937 con i formati di Windows giusti');
         ok(/--test-bitstream/.test(PG) && /lastBits = \(string\)n\["bitstream"\]/.test(PG), 'motore: comando di avvio e autotest dell\'uscita codificata');

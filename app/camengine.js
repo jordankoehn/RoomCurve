@@ -7,7 +7,37 @@
   let ws = null, wsOpen = false, cfg = null, running = false, want = false, vol = { db: 0, mute: false }, listeners = [], pend = {}, poll = null, slow = null, st = null, firCache = {}, stuckN = 0, lastHeal = 0, lastErr = '', lastErrAt = 0;
   let det = { stereoMs: 0, fillMs: 0, mode: 'native' };   // All Channels automatico (come il motore Windows)
   let dmDet = { stereo: true, silentMs: 0 };   // Normalizza downmix: sorgente stereo (matrice intatta) o multicanale (normalizzata e bloccata fino a silenzio + solo stereo) / Downmix normalization: stereo source (untouched matrix) or multichannel (normalized, latched until silence + stereo only)
+  let autoBitMode = 'pcm', bitDet = { stereo: true, silentMs: 0 }, autoSwitching = false, lastBitsMode = '', pollKey = '';
+  // Automatic optical mode uses the same stereo/multichannel detection as downmix normalization.
+  const AUTO_TICK_MS = 100;
   const S = () => (window.__app && window.__app.D && window.__app.D.cam) || {};
+  // Linux/CamillaDSP encoded-output helpers: forced AC-3, automatic stereo
+  // PCM / multichannel AC-3, and optical PCM fallback during measurements.
+  const rawBits = () => { const a = window.__app, D = a && a.D; return (D && D.eng && D.eng.bits) || ''; };
+  const linuxCam = () => { const a = window.__app, D = a && a.D; return !!(a && a.PLAT === 'linux' && D && D.dsp && D.dsp.layout !== '7.1'); };
+  const forcedAc3 = () => linuxCam() && rawBits() === 'ac3';
+  const autoMode = () => linuxCam() && rawBits() === 'auto';
+  const measuringNow = () => { const a = window.__app, E = a && a.E || {}; return !!(E.measuring || E.testSig); };
+  const autoAc3 = () => autoMode() && autoBitMode === 'ac3' && !measuringNow();
+  const ac3On = () => forcedAc3() || autoAc3();
+  const opticalPcmOn = () => autoMode() && !ac3On();
+  // Optional ALSA a52 bitrate from the CamillaDSP audio settings, if valid.
+  const a52Cfg = () => { const s = S(), a = s.ac3 || s.a52; if (!a || typeof a !== 'object') return null; const o = {}; if (a.bitrate != null && isFinite(+a.bitrate)) o.bitrate = +a.bitrate; return Object.keys(o).length ? o : null; };
+  // Options passed to camStart/main for the current optical output mode; null
+  // means ordinary PCM through PipeWire/Pulse.
+  const bitOpts = () => {
+    const s = S(), backend = s.backend || 'Pulse', target = s.playback || '';
+    if (ac3On()) { const o = { bitstream: 'ac3', backend, target }; if (autoMode()) o.auto = true; const a = a52Cfg(); if (a) o.a52 = a; return o; }
+    if (opticalPcmOn()) return { bitstream: 'pcm', auto: true, backend, target };
+    return null;
+  };
+  // Restart the automatic detector when the selected output mode changes.
+  const syncBitsMode = () => {
+    const b = rawBits();
+    if (b === lastBitsMode) return;
+    lastBitsMode = b;
+    if (b === 'auto') { autoBitMode = 'pcm'; bitDet = { stereo: true, silentMs: 0 }; }
+  };
   const emit = m => listeners.forEach(f => { try { f(m); } catch (e) {} });
   const sleep = ms => new Promise(r => setTimeout(r, ms));
 
@@ -46,13 +76,27 @@
     if (parseInt(v, 10) !== 4) throw new Error('versione ' + v + ' trovata: RoomCurve funziona con la versione 4 (4.0–4.1.x, consigliata 4.1.3). La 5 è ancora beta e cambia il protocollo.');
     verOk = true; camVer = v;
   }
+  let camStartKey = '';
+  // Start or reconnect CamillaDSP. If the optical mode changed (PCM/AC-3/auto),
+  // stop the old process first because its ALSA environment and card profile change.
   async function ensure() {
+    const so = bitOpts(), key = JSON.stringify(so || null);
+    if (wsOpen && camStartKey !== key) {
+      try { await X.camStop(); } catch (e) {}
+      ws = null; wsOpen = false; verOk = false; camStartKey = '';
+    }
     if (wsOpen) { await checkVer(); return true; }
     const s = S(), port = +s.port || 1234;
-    try { await connect(port); await checkVer(); return true; } catch (e) { if (wsOpen) throw e; }
+    try { await connect(port); await checkVer(); camStartKey = key; return true; } catch (e) { if (wsOpen) throw e; }
     const exe = await X.camFind(s.path || '');
     if (!exe) throw new Error('Non trovo il programma camilladsp: scaricalo da github.com/HEnquist/camilladsp (versione 4.1.3; su Linux il file camilladsp-linux-pulseaudio-amd64) e indicalo in Ascolto › Correzione');
-    if (!await X.camRunning()) await X.camStart(exe, port);
+    let running = false; try { running = await X.camRunning(); } catch (e) {}
+    if (!running || camStartKey !== key) {
+      try { await X.camStop(); } catch (e) {}
+      const ok = await X.camStart(exe, port, so);
+      if (ok === false) throw new Error(so ? (so.bitstream === 'pcm' ? 'Avvio dell\'uscita ottica PCM non riuscito: controlla l\'uscita ottica scelta' : 'Avvio dell\'uscita AC3 non riuscito: controlla l\'uscita ottica scelta') : 'CamillaDSP non avviato');
+      camStartKey = key;
+    }
     for (let i = 0; i < 25; i++) { await sleep(200); try { await connect(port); } catch (e) { continue; } await checkVer(); return true; }
     throw new Error('CamillaDSP non risponde sulla porta ' + port);
   }
@@ -64,11 +108,19 @@
   // PulseAudio/PipeWire: CamillaDSP passa dal modulo ALSA «pulse» (app/pulse-linux.js), che mette ogni canale sulla sua cassa
   let pmap = false, pout = '', pch = 8;
   function opts() {
-    const s = S(), be = s.backend || 'Pulse', o = { samplerate: +s.rate || 48000, chunksize: +s.chunk || 1024, bridge: !!s.bridge, title: 'RoomCurve',
+    const s = S(), be = s.backend || 'Pulse', bo = bitOpts(), bs = bo && bo.bitstream, ac3 = bs === 'ac3', pcmOpt = bs === 'pcm';
+    // Optical PCM/AC-3 paths always run at 48 kHz; direct ALSA playback bypasses PipeWire.
+    const o = { samplerate: (ac3 || pcmOpt) ? 48000 : (+s.rate || 48000), chunksize: +s.chunk || 1024, bridge: !!s.bridge, title: 'RoomCurve',
       capture: { type: be, device: s.capture || null, channels: +s.inCh || 8 },
       playback: { type: be, device: s.playback || null, channels: +s.outCh || 8 },
       inOrder: s.inOrder || 'wav', outOrder: s.outOrder || 'wav' };
-    if (be !== 'Pulse') return o;
+    if (bs) o.bitstream = bs;
+    if (be !== 'Pulse') {
+      // rc_a52 outputs 6 channels for AC-3; rc_optical takes stereo PCM.
+      if (ac3) { o.playback = { type: 'Alsa', device: 'rc_a52', channels: 6, name: 'AC3 (ottica / optical)' }; o.outOrder = 'alsa'; o.chunksize = Math.max(2048, o.chunksize || 0); }
+      else if (pcmOpt) { o.playback = { type: 'Alsa', device: 'rc_optical', channels: 2, name: 'PCM (ottica / optical)' }; o.outOrder = 'wav'; o.chunksize = Math.max(2048, o.chunksize || 0); }
+      return o;
+    }
     if (!o.playback.device && pout) o.playback.device = pout;   // mai la scheda virtuale su sé stessa
     if (pmap && ownSrc()) o.capture.channels = pch;
     return CC.pulseOpts(o, pmap);
@@ -81,7 +133,7 @@
      the sink, check the real route, and move the stream if needed. */
   let routeAt = 0;
   const pulseTarget = () => {
-    const s = S(); if ((s.backend || 'Pulse') !== 'Pulse') return '';
+    const s = S(); if ((s.backend || 'Pulse') !== 'Pulse' || ac3On() || opticalPcmOn()) return '';
     return s.playback || pout || '';
   };
   async function routeState(target) {
@@ -175,15 +227,40 @@
     if (pmap && ownSrc() && pch !== wantCh()) await pulseReady();   // impianto cambiato (5.1 / 7.1)
     const conf = await makeConfig(effCfg());
     await call('SetConfigJson', JSON.stringify(conf));
-    if (!running) { running = true; status(); startPoll(); }
+    const o = opts(), sig = JSON.stringify([o.inOrder, o.outOrder, o.capture.channels, o.playback.channels, o.samplerate, o.chunksize, o.bitstream || '']);
+    if (!running || pollKey !== sig) { running = true; status(); startPoll(); }
     await volume(); remember(conf);
     await fixRoute();
+  }
+  // Apply an automatic PCM/AC-3 transition by restarting with the new output
+  // options and uploading the current correction.
+  async function applyAutoBitSwitch() {
+    if (autoSwitching || !want) return;
+    autoSwitching = true;
+    try { await ensure(); await upload(); }
+    catch (e) { emit({ ev: 'error', msg: 'CamillaDSP: ' + e.message }); }
+    finally { autoSwitching = false; }
+  }
+  // Uscita ottica automatica: stereo -> PCM, multicanale -> AC3, con lo stesso rilevamento del downmix:
+  // si resta su AC3 anche nel silenzio e nei passaggi di soli L/R, e si torna a PCM solo dopo 2 s di
+  // silenzio su tutti i canali seguiti da un ingresso solo stereo. La configurazione dell'uscita (per
+  // esempio 6 canali) non decide: decide il segnale che arriva.
+  // Automatic optical output: stereo -> PCM, multichannel -> AC3, using the same detection as downmix
+  // normalization; output channel settings do not decide, the incoming signal does.
+  // inp uses RoomCurve channel order before upmix/All Channels: L R C LFE Ls Rs Lr Rr.
+  function stepAutoBitstream(inp) {
+    if (!autoMode()) { autoBitMode = 'pcm'; bitDet = { stereo: true, silentMs: 0 }; return false; }
+    if (measuringNow()) return false;
+    CC.detectDownmixStereo(bitDet, inp, AUTO_TICK_MS);
+    const mode = bitDet.stereo === false ? 'ac3' : 'pcm';
+    if (mode === autoBitMode) return false;
+    autoBitMode = mode; return true;
   }
   // server leggero: l'ultima correzione resta sul server, così riparte da sola dopo un riavvio (mai durante misure e prove)
   let lastConf = null, remT = null;
   const temp = () => { const a = window.__app, E = a && a.E || {}; return !!(E.measuring || E.plain || E.testSig || (cfg && cfg.BypassSub)); };
   function remember(conf) { if (conf) lastConf = conf; if (!X.camRemember) return; clearTimeout(remT);
-    remT = setTimeout(() => { if (want && running && lastConf && !temp()) X.camRemember({ on: true, config: lastConf, vol: vol.db, mute: !!vol.mute, port: +S().port || 1234 }); }, 700); }
+    remT = setTimeout(() => { if (want && running && lastConf && !temp()) X.camRemember({ on: true, config: lastConf, vol: vol.db, mute: !!vol.mute, port: +S().port || 1234, bitstream: bitOpts() }); }, 700); }
   async function volume() { if (!wsOpen) return; try { await call('SetVolume', vol.db); await call('SetMute', !!vol.mute); } catch (e) {} }
 
   /* ---------- stato e livelli ---------- */
@@ -197,6 +274,7 @@
   function startPoll() {
     stopPoll(); let clip = 0, state = '';
     const o = opts(), io = CC.orderOf(o.inOrder, o.capture.channels), oo = CC.orderOf(o.outOrder, o.playback.channels);
+    pollKey = JSON.stringify([o.inOrder, o.outOrder, o.capture.channels, o.playback.channels, o.samplerate, o.chunksize, o.bitstream || '']);
     const lat = Math.round(o.chunksize * 2 / o.samplerate * 1000);
     poll = setInterval(async () => {
       if (!wsOpen) return;
@@ -214,6 +292,7 @@
           CC.detectDownmixStereo(dmDet, inp, 100);
           if (dmDet.stereo !== before) reload = true; }
         if (reload) upload().catch(() => {});
+        if (stepAutoBitstream(inp)) applyAutoBitSwitch();
         emit({ ev: 'meters', inp, outp, latencyMs: lat, adj: state || '—', under: clip, up: upActive() });
       } catch (e) {}
     }, 100);
@@ -253,14 +332,14 @@
     try {
       switch (o.cmd) {
         case 'devices': await devices(); emit({ ev: 'ready' }); break;
-        case 'config': cfg = o.cfg; if (!cfg || cfg.Upmix !== 'auto') det = { stereoMs: 0, fillMs: 0, mode: 'native' }; dmDet = { stereo: true, silentMs: 0 }; if (running) await upload(); break;
+        case 'config': syncBitsMode(); cfg = o.cfg; if (!cfg || cfg.Upmix !== 'auto') det = { stereoMs: 0, fillMs: 0, mode: 'native' }; dmDet = { stereo: true, silentMs: 0 }; if (running) { await ensure(); await upload(); } break;
         case 'volume': vol = { db: o.db || 0, mute: !!o.mute }; await volume(); remember(); break;
         case 'start': {
-          want = true; lastErr = '';
+          want = true; syncBitsMode(); lastErr = '';
           await pulseReady(); await waitOutputSink(15000); await ensure(); await upload(); break;
         }
-        case 'stop': want = false; clearTimeout(remT); if (X.camRemember) X.camRemember({ on: false }); running = false; stuckN = 0; det = { stereoMs: 0, fillMs: 0, mode: 'native' }; dmDet = { stereo: true, silentMs: 0 }; stopPoll(); try { await call('Stop'); } catch (e) {} status(); break;
-        case 'quit': want = false; running = false; stopPoll(); await X.camStop(); break;
+        case 'stop': want = false; clearTimeout(remT); if (X.camRemember) X.camRemember({ on: false }); running = false; stuckN = 0; det = { stereoMs: 0, fillMs: 0, mode: 'native' }; dmDet = { stereo: true, silentMs: 0 }; autoBitMode = 'pcm'; bitDet = { stereo: true, silentMs: 0 }; lastBitsMode = ''; stopPoll(); if (bitOpts()) { try { await X.camStop(); } catch (e) {} ws = null; wsOpen = false; verOk = false; camStartKey = ''; } else { try { await call('Stop'); } catch (e) {} } status(); break;
+        case 'quit': want = false; running = false; camStartKey = ''; stopPoll(); await X.camStop(); break;
       }
       return true;
     } catch (e) {

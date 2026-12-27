@@ -266,7 +266,7 @@
     mac: (n, ...a) => invoke(n, ...a),
     macTake: async id => { const q = await fetch('/api/mac-take' + (Q ? Q + '&' : '?') + 'id=' + encodeURIComponent(id), { headers, credentials: 'same-origin' }); if (!q.ok) throw new Error('HTTP ' + q.status); return q.arrayBuffer(); },
     camFind: p => invoke('cam-find', p),
-    camStart: (exe, port) => invoke('cam-start', exe, port),
+    camStart: (exe, port, opts) => invoke('cam-start', exe, port, opts),
     camStop: () => invoke('cam-stop'),
     camRunning: () => invoke('cam-running'),
     camPick: () => Promise.resolve(null),

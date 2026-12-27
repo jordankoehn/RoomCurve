@@ -169,8 +169,11 @@
     // PulseAudio/PipeWire: la scheda virtuale va con lo stesso orologio della scheda vera; ALSA Loopback si regola da solo;
     // CoreAudio (BlackHole) e Wasapi (VB-CABLE) hanno un orologio diverso: serve il ricampionatore
     const ownClock = o.capture.type !== 'Pulse' && o.capture.type !== 'Alsa';
-    const devices = { samplerate: o.samplerate || 48000, chunksize: o.chunksize || 1024, enable_rate_adjust: o.capture.type !== 'Pulse' && !o.pulse, capture: dev(o.capture), playback: dev(o.playback) };
-    if (ownClock) devices.resampler = { type: 'AsyncSinc', profile: 'Balanced' };
+    // Optical AC-3/PCM output is a fixed 48 kHz direct ALSA path: keep rate
+    // adjust and the resampler active, like a device with its own clock.
+    const ac3 = o.bitstream === 'ac3', pcmOpt = o.bitstream === 'pcm', direct = ac3 || pcmOpt;
+    const devices = { samplerate: direct ? 48000 : (o.samplerate || 48000), chunksize: o.chunksize || 1024, enable_rate_adjust: direct || (o.capture.type !== 'Pulse' && !o.pulse), capture: dev(o.capture), playback: dev(o.playback) };
+    if (direct || ownClock) devices.resampler = { type: 'AsyncSinc', profile: 'Balanced' };
     const out = { title: o.title || 'RoomCurve', description: 'RoomCurve ' + (o.version || '') + ' - ' + new Date().toISOString().slice(0, 10), devices, filters, mixers };
     if (Object.keys(processors).length) out.processors = processors;
     out.pipeline = pipeline;
@@ -252,12 +255,27 @@
 
   /* PulseAudio/PipeWire: CamillaDSP passa dal modulo ALSA «pulse» (app/pulse-linux.js), che mette ogni canale sulla sua cassa.
      Ordine dei canali di ALSA; blocchi da almeno 2048 campioni: con 1024 il computer molto carico poteva interrompere il suono.
-     Solo il bridge Toslink attivo (o.bridge, opt-in esplicito) può scendere a 1024. */
+     Solo il bridge Toslink attivo (o.bridge, opt-in esplicito) può scendere a 1024, tranne AC3: l'encoder a52 (frame
+     libavcodec da 1536 campioni) con blocchi da 1024 va in underrun (Broken pipe) e richiede sempre almeno 2048.
+     PulseAudio/PipeWire: CamillaDSP goes through the ALSA "pulse" plugin (app/pulse-linux.js), which maps every channel to
+     its speaker. ALSA channel order; blocks of at least 2048 frames because 1024 could drop audio on a loaded machine.
+     Only the explicitly enabled Toslink bridge (o.bridge) may drop to 1024, except AC3: the a52 encoder (1536-sample
+     libavcodec frames) underruns with 1024 (Broken pipe) and always needs at least 2048. */
   function pulseOpts(o, map) {
     if (!o.capture.device) o.capture.device = 'roomcurve.monitor';
     if (!map) return o;
     const q = d => ({ type: 'Alsa', device: 'rc_pulse:DEV="' + String(d.device || '').replace(/["\\]/g, '') + '"', channels: d.channels, name: d.device });
     const minChunk = o.bridge ? 1024 : 2048;
+    // Direct ALSA AC-3 output: rc_a52 encodes 6-channel PCM to IEC 61937.
+    if (o.bitstream === 'ac3') {
+      return Object.assign(o, { pulse: true, inOrder: 'alsa', outOrder: 'alsa', chunksize: Math.max(2048, o.chunksize || 0), capture: q(o.capture),
+        playback: { type: 'Alsa', device: 'rc_a52', channels: 6, name: 'AC3 (ottica / optical)' } });
+    }
+    // Direct optical PCM: stereo only, used by automatic output when content is stereo.
+    if (o.bitstream === 'pcm') {
+      return Object.assign(o, { pulse: true, inOrder: 'alsa', outOrder: 'wav', chunksize: Math.max(minChunk, o.chunksize || 0), capture: q(o.capture),
+        playback: { type: 'Alsa', device: 'rc_optical', channels: 2, name: 'PCM (ottica / optical)' } });
+    }
     return Object.assign(o, { pulse: true, inOrder: 'alsa', outOrder: 'alsa', chunksize: Math.max(minChunk, o.chunksize || 0), capture: q(o.capture), playback: q(o.playback) });
   }
 

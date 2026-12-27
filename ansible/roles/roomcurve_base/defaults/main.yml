@@ -21,3 +21,9 @@ roomcurve_base_packages:
   - nodejs
   - python3
   - tar
+
+# USB cards whose HID interface allows RoomCurve to switch the S/PDIF output
+# routing and non-audio flag for encoded AC-3. Add "vid:pid" entries for new
+# CM6206/CM106 compatible cards instead of hard-coding one pair.
+roomcurve_bitstream_hid_usb_ids:
+  - "0d8c:0102"

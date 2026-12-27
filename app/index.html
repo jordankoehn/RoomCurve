@@ -98,11 +98,11 @@
     <p class="diz" id="modeSay"></p>
     <p class="note good" id="asioRec" hidden></p>
     <div id="asioRow" hidden><label class="lbl" for="eAsio">Driver ASIO</label><select id="eAsio"></select><label class="chk"><input type="checkbox" id="asioDirect"> <span id="asioDirectLabel">ASIO diretto · sperimentale</span></label></div></div>
+    </div>
     <div class="adv bitrow" id="bitRow"><label class="lbl" for="eBits">Amplificatore che accetta solo audio compresso · sperimentale</label>
-    <select id="eBits"><option value="">No, il mio amplificatore è normale</option><option value="ac3">Sì, con AC3 5.1 · uscita ottica o HDMI</option><option value="eac3">Sì, con E-AC-3 5.1 · solo HDMI</option></select>
+    <select id="eBits"><option value="">No, il mio amplificatore è normale</option><option value="ac3">Sì, con AC3 5.1 · uscita ottica o HDMI</option><option value="auto">Automatico: stereo in PCM, 5.1 in AC3</option><option value="eac3">Sì, con E-AC-3 5.1 · solo HDMI</option></select>
     <p class="diz">Serve solo se i film si sentono in stereo anche con il 5.1. Se non sai cosa scegliere, lascia «No».</p>
     <p class="note" id="bitNote"></p></div>
-    </div>
     <div id="engKindRow"><label class="lbl" for="eKind">Motore audio</label>
     <select id="eKind"><option value="native">RoomCurve (solo Windows)</option><option value="camilla">CamillaDSP (Linux, macOS; su Windows sperimentale)</option></select>
     <p class="diz">Il motore è la parte che corregge il suono mentre ascolti. Su Windows va bene quello di RoomCurve.</p></div>

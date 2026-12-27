@@ -139,12 +139,12 @@ change `roomcurve_camilladsp_version`, update the checksum map for `amd64` and
 `aarch64`.
 
 From the repository root, `npm run test:os` (or `node test/roomcurve-os.js`)
-checks the provisioning files.
-`ansible-lint ansible/site.yml ansible/receivers.yml` and
+exercises the S/PDIF watcher's mode detection and FFmpeg command construction.
+`ansible-lint ansible/site.yml ansible/spdif.yml ansible/receivers.yml` and
 `--syntax-check` are also useful before opening a change. With `uvx`:
 
 ```bash
-uvx --from ansible-lint ansible-lint ansible/site.yml ansible/receivers.yml
+uvx --from ansible-lint ansible-lint ansible/site.yml ansible/spdif.yml ansible/receivers.yml
 uvx --from 'ansible-core>=2.19' ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --syntax-check
 ```
 
@@ -346,6 +346,88 @@ aplay -l                       # card iPodUSB
 See [IPOD.md](IPOD.md) for how it works (iAP conversation, phone control,
 audio routing) and the quirks of the car head units it targets.
 
+## Optional: USB Toslink input/output bridge (CM6206/CM106-class)
+
+`ansible/spdif.yml` adds the optional watcher that captures Dolby Digital
+(AC-3) or stereo PCM from a USB Toslink DAC (CM6206/CM106-class) Toslink
+input, decodes/maps it to 8-channel 48 kHz PCM and publishes it to RoomCurve's
+`roomcurve` virtual sink. RoomCurve and its CamillaDSP process then apply room
+correction and send audio to the selected output (analog or Toslink).
+RoomCurve can also encode 5.1 as AC-3 over the USB Toslink DAC output when the
+experimental encoded-output option is enabled on Linux. Run `site.yml` first.
+
+This is for a USB Toslink DAC (such as a CM6206/CM106 blue-box adapter) that provides both Toslink input and the output device:
+
+```text
+Toslink input -> ALSA arecord -> watcher/FFmpeg -> PipeWire sink "roomcurve"
+    -> CamillaDSP (owned by RoomCurve) -> PipeWire playback -> analog or Toslink output
+```
+
+The watcher reads the S/PDIF capture device directly through ALSA so raw
+IEC 61937 AC-3 is not altered by PipeWire's graph. PipeWire keeps ownership
+of the same card's playback side. `spdif.yml` installs a WirePlumber rule that
+hides the card's capture node from PipeWire; disable it with
+`roomcurve_spdif_manage_wireplumber: false` if you use a different capture
+arrangement.
+
+Before applying it, inspect the devices on the target:
+
+```bash
+arecord -l                 # find the USB Toslink DAC capture card id
+pactl list short sources   # show the PipeWire source name to hide
+```
+
+Adjust these variables if needed:
+
+```yaml
+roomcurve_spdif_capture_device: "hw:CARD=Device,DEV=0"
+roomcurve_spdif_source_match: "~alsa_input.*(C-Media|CM6202|CM6206|CM106|USB_Audio_Device|USB_Sound_Device).*"
+roomcurve_spdif_sink: roomcurve
+roomcurve_spdif_manage_udev: true
+roomcurve_spdif_usb_vendor_id: "0d8c"
+roomcurve_spdif_usb_product_id: "0102"
+```
+
+The capture format is fixed to 48 kHz S16_LE stereo, which covers AC-3
+(always 48 kHz) and 48 kHz PCM input. Other PCM sample rates are not supported
+by this version of the watcher.
+
+Apply and inspect:
+
+```bash
+ansible-playbook -i ansible/inventory/hosts.ini ansible/spdif.yml
+```
+
+On the target:
+
+```bash
+UID_ROOMCURVE="$(id -u roomcurve)"
+sudo -u roomcurve env XDG_RUNTIME_DIR="/run/user/$UID_ROOMCURVE" systemctl --user status roomcurve-spdif-watcher
+sudo journalctl _SYSTEMD_USER_UNIT=roomcurve-spdif-watcher.service -f
+```
+
+Start the correction in the RoomCurve web UI first: it creates the
+`roomcurve` sink. The watcher starts at boot and retries FFmpeg until that sink
+exists, then detects AC-3 versus PCM and switches automatically without
+touching CamillaDSP's configuration. PCM 2.0 is sent to FL/FR only; AC-3 5.1
+is decoded to FL/FR/FC/LFE plus the side pair, leaving RoomCurve to apply its
+own layout/upmix logic.
+
+On Linux, RoomCurve's experimental encoded-output option can send corrected
+5.1 as Dolby Digital (AC-3) over Toslink using ALSA's `a52` plugin (package
+`libasound2-plugins`). Standard ALSA IEC958 cards use the generic profile;
+C-Media CM6206/CM106-class adapters additionally use the HID controlling S/PDIF routing
+and the non-audio flag. The `roomcurve_base` role installs the hidraw permission
+for the configured USB IDs (`roomcurve_bitstream_hid_usb_ids`), and RoomCurve
+temporarily releases the card from PipeWire while optical PCM or AC-3 output is
+active. The experimental option also includes an automatic stereo PCM / 5.1
+AC-3 mode; read the card warning for adapters (such as PCM2704) that may only
+pass stereo PCM over their optical output. The watcher's udev vendor/product
+list and IEC958 capture mixer controls are configurable through
+`roomcurve_spdif_extra_usb_ids` and `roomcurve_spdif_capture_controls`.
+See [`../TOSLINK-INPUT-OUTPUT.md`](../TOSLINK-INPUT-OUTPUT.md) for the signal
+path, card profiles and automatic-mode details.
+
 ## Known limits and troubleshooting
 
 - **Measure with the microphone connected to the machine:** it is the first in
@@ -364,7 +446,10 @@ audio routing) and the quirks of the car head units it targets.
   is visible in `aplay -l` / `arecord -l`.
 - **OS check fails on a derivative:** only set
   `roomcurve_skip_os_check: true` when the base really is Debian 13.
-- **No sink when a receiver starts:** the sink is created when
+- **USB Toslink DAC capture is busy:** the watcher needs the capture node hidden from
+  PipeWire. Check `pactl list short sources` and update
+  `roomcurve_spdif_source_match`, then rerun `spdif.yml`.
+- **No sink when the watcher or receiver starts:** the sink is created when
   correction starts in RoomCurve. Start correction; the services will connect
   on the next retry or restart.
 - **`loginctl enable-linger` fails on DietPi:** DietPi masks

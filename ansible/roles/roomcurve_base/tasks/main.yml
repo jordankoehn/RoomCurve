@@ -62,6 +62,31 @@
     group: root
     mode: "0755"
 
+- name: Install the S/PDIF HID permission rules
+  ansible.builtin.template:
+    src: 99-roomcurve-bitstream-hid.rules.j2
+    dest: /etc/udev/rules.d/99-roomcurve-bitstream-hid.rules
+    owner: root
+    group: root
+    mode: "0644"
+  register: roomcurve_bitstream_hid_rule
+
+- name: Reload udev rules for the S/PDIF HID devices
+  ansible.builtin.command:
+    cmd: udevadm control --reload-rules
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - roomcurve_bitstream_hid_rule.changed
+
+- name: Trigger udev for the S/PDIF HID devices
+  ansible.builtin.command:
+    cmd: udevadm trigger --subsystem-match=hidraw
+  changed_when: false
+  when:
+    - not ansible_check_mode
+    - roomcurve_bitstream_hid_rule.changed
+
 - name: Ensure the audio group exists
   ansible.builtin.group:
     name: "{{ roomcurve_audio_group }}"

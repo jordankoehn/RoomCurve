@@ -49,7 +49,7 @@ contextBridge.exposeInMainWorld('cabina', {
   updateInstall: f => inv('update-install', f),
   updateReady: () => inv('update-ready'),
   camFind: p => inv('cam-find', p),
-  camStart: (exe, port) => inv('cam-start', exe, port),
+  camStart: (exe, port, opts) => inv('cam-start', exe, port, opts),
   camStop: () => inv('cam-stop'),
   camRunning: () => inv('cam-running'),
   camPick: () => inv('cam-pick'),

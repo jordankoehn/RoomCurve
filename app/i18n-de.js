@@ -30,5 +30,11 @@ window.RC_I18N_DE={"File di calibrazione":"Kalibrierdatei","= troppo alto, abbas
 "Nuovo codice: riapri il link nel browser":"Neuer Code: Link im Browser erneut öffnen",
 "Controllo da browser attivo.":"Browsersteuerung ist aktiv.",
 "Esporta preset RoomCurve…":"RoomCurve-Preset exportieren…",
-"Curva per Audyssey (.ady)…":"Kurve für Audyssey (.ady)…"
+"Curva per Audyssey (.ady)…":"Kurve für Audyssey (.ady)…",
+"Disponibile solo con un impianto fino al 5.1: AC3 qui porta al massimo 5.1 canali.":"Nur mit einer Anlage bis 5.1 verfügbar: AC3 überträgt hier höchstens 5.1 Kanäle.",
+"Codificato: l'uscita scelta sopra deve essere quella ottica collegata all'amplificatore. RoomCurve corregge il 5.1 e lo manda in AC3 sull'uscita ottica; impianto fino al 5.1. Aggiunge circa 100–150 ms di ritardo. Sperimentale: se senti scatti o silenzio, rimettilo su Spenta.":"Kodiert: Der oben gewählte Ausgang muss der optische Ausgang zum Verstärker sein. RoomCurve korrigiert das 5.1 und sendet es als AC3 über den optischen Ausgang; Anlage bis 5.1. Fügt etwa 100–150 ms Verzögerung hinzu. Experimentell: Bei Knacken oder Stille wieder auf Aus stellen.",
+"Per gli amplificatori che accettano solo audio compresso e non il multicanale PCM: RoomCurve corregge il 5.1 e lo manda codificato in AC3 sull'uscita ottica scelta qui sopra. Aggiunge circa 100–150 ms di ritardo. Solo 5.1: niente 7.1 né Atmos.":"Für Verstärker, die nur komprimierten Ton und kein Mehrkanal-PCM annehmen: RoomCurve korrigiert das 5.1 und sendet es als AC3 kodiert über den oben gewählten optischen Ausgang. Fügt etwa 100–150 ms Verzögerung hinzu. Nur 5.1: kein 7.1 und kein Atmos."
+,
+"Automatico: stereo in PCM, 5.1 in AC3":"Automatisch: Stereo PCM, 5.1 AC3",
+"Automatico: lo stereo esce in PCM e il 5.1 in AC3 sull'uscita ottica scelta qui sopra. Cambia da solo con una breve pausa; impianto fino al 5.1, niente 7.1 né Atmos.":"Automatisch: Stereo geht als PCM und 5.1 als AC3 über den oben gewählten optischen Ausgang. Es schaltet selbstständig mit einer kurzen Pause um; Anlage bis 5.1, kein 7.1 und kein Atmos."
 };

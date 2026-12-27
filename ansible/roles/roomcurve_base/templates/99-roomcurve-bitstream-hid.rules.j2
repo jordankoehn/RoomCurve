@@ -1,0 +1,7 @@
+# Managed by Ansible.
+# Give the dedicated RoomCurve user (member of the audio group) access to the
+# HID interface of cards that switch S/PDIF routing/non-audio for AC-3 output.
+{% for id in roomcurve_bitstream_hid_usb_ids %}
+{% set parts = id.split(':') %}
+SUBSYSTEM=="hidraw", ATTRS{idVendor}=="{{ parts[0] }}", ATTRS{idProduct}=="{{ parts[1] }}", GROUP="{{ roomcurve_audio_group }}", MODE="0660"
+{% endfor %}

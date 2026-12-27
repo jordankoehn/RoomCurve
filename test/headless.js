@@ -83,8 +83,11 @@ const { startHeadless, camMessageOk, wsFilter } = require('../server/headless.js
     j = await as('pagA', 'cfg-save', '{"v":2}'); assert.equal(j.inactive, true); assert.equal((await as('pagA', 'cfg-load')).value, '{"v":3}', 'la prima pagina non cancella le modifiche della seconda');
     // ultima correzione: si salva solo se è valida, e «stop» la spegne
     assert.equal((await as('pagB', 'cam-remember', { on: true, config: JSON.parse(JSON.parse(conf('Alsa', 'File')).SetConfigJson), vol: -10 })).value, false);
+    // Optical output settings round-trip with the remembered correction and are cleared for plain PCM.
+    assert.equal((await as('pagB', 'cam-remember', { on: true, config: JSON.parse(JSON.parse(conf('Alsa', 'Alsa')).SetConfigJson), vol: -10, bitstream: { bitstream: 'pcm', auto: true, backend: 'Pulse', target: 'alsa_output.test', a52: { bitrate: 448 } } })).value, true);
+    { const m = JSON.parse(fs.readFileSync(path.join(dir, 'camilladsp', 'ultima.json'), 'utf8')); assert.equal(m.vol, -10); assert.deepEqual(m.bitstream, { bitstream: 'pcm', auto: true, backend: 'Pulse', target: 'alsa_output.test', a52: { bitrate: 448 } }); }
     assert.equal((await as('pagB', 'cam-remember', { on: true, config: JSON.parse(JSON.parse(conf('Alsa', 'Alsa')).SetConfigJson), vol: -10 })).value, true);
-    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'camilladsp', 'ultima.json'), 'utf8')).vol, -10);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'camilladsp', 'ultima.json'), 'utf8')).bitstream, undefined, 'PCM memory does not keep an old AC3 bitstream');
     await as('pagB', 'cam-remember', { on: false }); assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'camilladsp', 'ultima.json'), 'utf8')).on, false);
 
     const bad = await fetch(base + '/api/app-info', { method: 'POST', body: '{}' });

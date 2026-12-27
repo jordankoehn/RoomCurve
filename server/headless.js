@@ -15,6 +15,7 @@ const { spawn, spawnSync } = require('child_process');
 const { createBrowserServer } = require('../app/browser-server.js');
 const Pulse = require('../app/pulse-linux.js');
 const MachineAudio = require('./machine-audio.js');
+const SpdifCards = require('../app/spdif-cards.js');
 const AICore = require('../app/ai-core.js');
 const AIOllama = require('../app/ai-ollama.js');
 const AIPrompt = require('../app/ai-prompt.js');
@@ -118,16 +119,81 @@ const camOk = exe => typeof exe === 'string' && path.isAbsolute(exe) && /^camill
 const okPort = p => Number.isInteger(+p) && +p >= 1024 && +p <= 65535 ? +p : 1234;
 // il ponte WebSocket arriva solo alla porta di CamillaDSP, non a qualunque servizio del server / the bridge only reaches CamillaDSP's port
 function camPort() { if (camArgs) return camArgs[1]; try { return okPort(JSON.parse(cfgLoad() || '{}').cam.port); } catch (e) { return 1234; } }
-function camStart(exe, port) {
+// Optical PCM/AC-3 options: direct ALSA playback through the card's S/PDIF
+// route, requiring the card to be freed from PipeWire before CamillaDSP starts.
+const isOpticalOpts = o => !!(o && (o.bitstream === 'ac3' || o.bitstream === 'pcm'));
+// Validate and sanitize the remembered bitstream settings loaded/saved with
+// the last correction; reject unknown modes and invalid bitrates.
+function normBitstream(j) {
+  if (!j || typeof j !== 'object') return null;
+  const k = j.bitstream === 'ac3' || j.bitstream === 'pcm' ? j.bitstream : '';
+  if (!k) return null;
+  const out = { bitstream: k, backend: String(j.backend || 'Pulse'), target: String(j.target || '') };
+  if (j.auto === true) out.auto = true;
+  if (j.a52 && typeof j.a52 === 'object' && isFinite(+j.a52.bitrate)) out.a52 = { bitrate: +j.a52.bitrate };
+  return out;
+}
+// Stop CamillaDSP and wait for it to exit, resetting the CM6206 HID route and
+// restoring the saved PipeWire card profile so audio can return to the card.
+async function stopCamWait() {
+  camWanted = false; clearTimeout(healT); healT = null;
+  try { SpdifCards.disable(); } catch (e) {}
+  const c = cam; cam = null;
+  if (c) await new Promise(res => {
+    let done = false; const fin = () => { if (done) return; done = true; res(); };
+    try { c.once('exit', fin); } catch (e) { return fin(); }
+    Pulse.stop(c, quitting); setTimeout(fin, 900);
+  });
+  try { Pulse.restoreCard(); } catch (e) {}
+}
+// Start CamillaDSP with optional optical output: resolve and release the ALSA
+// card, switch CM6206 HID/S-PDIF routing and add the a52/iec958 ALSA fragments.
+async function camStart(exe, port, opts) {
   port = okPort(port);
   if (!camOk(exe)) { log('[camilladsp] rifiutato: non è CamillaDSP'); broadcast('cam', { ev: 'error', msg: 'CamillaDSP non trovato' }); return false; }
-  camStop(); camWanted = true; camArgs = [exe, port]; lastStart = Date.now();
-  // con l'ultima correzione salvata CamillaDSP parte già pronto; la pagina, quando si apre, manda la sua
-  const mem = memLoad(), args = ['-w', '-p', String(port), '-a', '127.0.0.1'];
+  await stopCamWait(); camWanted = true; camArgs = [exe, port, opts || null]; lastStart = Date.now();
+  let bit = null;
+  if (isOpticalOpts(opts)) {
+    const mode = opts.bitstream === 'pcm' ? 'pcm' : 'ac3', name = mode === 'pcm' ? 'PCM ottico' : 'AC3';
+    try { Pulse.restoreCard(); } catch (e) {}
+    try { bit = await Pulse.bitstreamTarget(opts); } catch (e) { bit = { ok: false, msg: e.message }; }
+    if (!bit.ok) {
+      log('[camilladsp] ' + name + ': ' + bit.msg);
+      broadcast('cam', { ev: 'error', msg: 'Uscita ' + name + ' non disponibile: ' + bit.msg });
+      camWanted = false; return false;
+    }
+    if (bit.warning) log('[camilladsp] ' + bit.warning);
+    const rel = Pulse.releaseCard(bit);
+    if (!rel.ok) {
+      log('[camilladsp] ' + name + ': libero la scheda da PipeWire: ' + (rel.msg || 'errore'));
+      broadcast('cam', { ev: 'error', msg: 'Uscita ' + name + ' non disponibile: ' + (rel.msg || 'scheda occupata da PipeWire') });
+      camWanted = false; return false;
+    }
+    const en = SpdifCards.enable(bit, mode);
+    if (!en.ok) {
+      Pulse.restoreCard();
+      const why = en.error || 'controllo HID del CM6206 non trovato';
+      log('[camilladsp] CM6206 uscita ottica: ' + why);
+      broadcast('cam', { ev: 'error', msg: 'Uscita ' + name + ' non disponibile: ' + why });
+      camWanted = false; return false;
+    }
+    if (en.needsHid) log('[camilladsp] CM6206 uscita ottica ' + (mode === 'pcm' ? 'PCM' : 'AC3') + ' attiva');
+    else log('[camilladsp] uscita ottica ' + (mode === 'pcm' ? 'PCM' : 'AC3') + ' su ' + bit.card + ' (' + en.profile + ')');
+  }
+  // con l'ultima correzione salvata CamillaDSP parte già pronto; la pagina, quando si apre, manda la sua.
+  // Se l'ultima correzione è per l'altro tipo di uscita (PCM o AC3) si aspetta la configurazione della pagina:
+  // il profilo della scheda o il file ALSA sono già cambiati e quella vecchia non si aprirebbe.
+  // Ready to start with the saved correction; if it belongs to the other output kind, wait for the page config
+  // because the card profile or ALSA definitions have already changed.
+  const mem0 = memLoad(), wantOpt = isOpticalOpts(opts);
+  const mem = mem0 && (wantOpt
+    ? !!(mem0.bitstream && mem0.bitstream.bitstream === opts.bitstream && !!mem0.bitstream.auto === !!opts.auto)
+    : !mem0.bitstream) ? mem0 : null;
+  const args = ['-w', '-p', String(port), '-a', '127.0.0.1'];
   if (mem) { args.push('--gain=' + mem.vol); if (mem.mute) args.push('-m'); args.push(memFile()); }
   let me;
-  try { me = cam = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: Pulse.camEnv(camDir()) }); }
-  catch (e) { broadcast('cam', { ev: 'error', msg: e.message }); return false; }
+  try { me = cam = spawn(exe, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: Pulse.camEnv(camDir(), bit && bit.ok ? { ac3Card: bit.card, a52: bit.a52, opticalCard: bit.card, opticalDevice: bit.device } : null) }); }
+  catch (e) { if (bit && bit.ok) { SpdifCards.disable(); Pulse.restoreCard(); } broadcast('cam', { ev: 'error', msg: e.message }); return false; }
   const lg = d => String(d).split(/\r?\n/).filter(l => l && !Pulse.noisy(l)).forEach(l => {
     log('[camilladsp] ' + l.slice(0, 400));
     if (/ERROR|panicked/i.test(l) && !Pulse.echo(l)) broadcast('cam', { ev: 'log', msg: Pulse.plain(l).slice(0, 300) });
@@ -151,15 +217,23 @@ function heal() {
   if (healT || !camWanted || quitting) return;
   healT = setTimeout(async () => { healT = null; if (!camWanted || quitting || activeOnline() || !memLoad()) return; const m = memLoad(); await Pulse.virtual(true, null, m.ch).catch(() => {}); log('[camilladsp] riprovo'); camStart(...camArgs); }, 5000);
 }
+// Stop CamillaDSP and undo optical card state: reset HID routing and restore
+// the PipeWire profile after the child exits.
 function camStop() {
   camWanted = false; clearTimeout(healT); healT = null;
-  if (cam) { const c = cam; cam = null; Pulse.stop(c, quitting); }
+  try { SpdifCards.disable(); } catch (e) {}
+  const c = cam; cam = null;
+  if (c) {
+    let done = false; const fin = () => { if (done) return; done = true; try { Pulse.restoreCard(); } catch (e) {} };
+    try { c.once('exit', fin); } catch (e) { return fin(); }
+    Pulse.stop(c, quitting); setTimeout(fin, 900);
+  } else { try { Pulse.restoreCard(); } catch (e) {} }
 }
 
 /* ---------- ultima correzione: riparte da sola dopo un riavvio / last correction: restarts by itself after a reboot ---------- */
 const memFile = () => path.join(camDir(), 'ultima.yml'), memInfo = () => path.join(camDir(), 'ultima.json');
 function memLoad() {
-  try { const j = JSON.parse(fs.readFileSync(memInfo(), 'utf8')); return j.on === true && isFile(memFile()) ? { ...j, vol: Math.max(-150, Math.min(12, Number.isFinite(+j.vol) ? +j.vol : -30)), port: okPort(j.port) } : null; } catch (e) { return null; }
+  try { const j = JSON.parse(fs.readFileSync(memInfo(), 'utf8')); if (j.on !== true || !isFile(memFile())) return null; const bs = normBitstream(j.bitstream); return { ...j, bitstream: bs, vol: Math.max(-150, Math.min(12, Number.isFinite(+j.vol) ? +j.vol : -30)), port: okPort(j.port) }; } catch (e) { return null; }
 }
 function memSave(o) {
   try {
@@ -167,7 +241,8 @@ function memSave(o) {
     if (!o || !o.on) { fs.writeFileSync(memInfo(), JSON.stringify({ on: false })); return true; }
     if (!configOk(o.config) || !o.config.pipeline) return false;
     const w = (f, t) => { fs.writeFileSync(f + '.tmp', t); fs.renameSync(f + '.tmp', f); };
-    w(memFile(), JSON.stringify(o.config)); w(memInfo(), JSON.stringify({ on: true, vol: +o.vol || 0, mute: !!o.mute, port: okPort(o.port), ch: +o.config.devices.capture.channels === 8 ? 8 : 6 })); return true;   // JSON è YAML valido
+    const bs = normBitstream(o.bitstream);
+    w(memFile(), JSON.stringify(o.config)); w(memInfo(), JSON.stringify({ on: true, vol: +o.vol || 0, mute: !!o.mute, port: okPort(o.port), ch: +o.config.devices.capture.channels === 8 ? 8 : 6, ...(bs ? { bitstream: bs } : {}) })); return true;   // JSON è YAML valido / JSON is valid YAML
   } catch (e) { log('[camilladsp] ' + e.message); return false; }
 }
 // RoomCurve OS (ansible/): lo dice il servizio con ROOMCURVE_OS=1. Chi usa il server normale non ha niente di diverso.
@@ -186,7 +261,7 @@ async function autoStart(ensureSink) {
   }
   const usesPulse = mem ? /rc_pulse|"Pulse"/.test(fs.readFileSync(memFile(), 'utf8')) : true;
   if (!usesPulse) {
-    if (mem) { const exe = camFind(pref); if (exe) { log('[server] riparto da solo con l\'ultima correzione'); camStart(exe, mem.port); } }
+    if (mem) { const exe = camFind(pref); if (exe) { log('[server] riparto da solo con l\'ultima correzione'); camStart(exe, mem.port, mem.bitstream); } }
     return;
   }
   for (let i = 0; i < 60 && !quitting && !camWanted; i++) {   // dopo l'accensione PulseAudio/PipeWire può metterci un po'
@@ -197,7 +272,7 @@ async function autoStart(ensureSink) {
     if (camWanted) return;
     if (r.ok) {
       if (!mem && r.out) { const s = await Pulse.sinks(); if (s.ok && s.def === 'roomcurve' && !camWanted) await Pulse.run('pactl', ['set-default-sink', r.out]); return; }
-      if (exe) { log('[server] riparto da solo con l\'ultima correzione'); camStart(exe, mem.port); return; }
+      if (exe) { log('[server] riparto da solo con l\'ultima correzione'); camStart(exe, mem.port, mem.bitstream); return; }
     }
     if (i === 0) log('[server] aspetto ' + (mem && !exe ? 'il programma camilladsp' : 'PulseAudio/PipeWire: ' + r.msg));
     await new Promise(z => setTimeout(z, 3000));
@@ -540,8 +615,8 @@ function makeHandlers() {
     'open-sound-cpl': () => false,
     'open-url': () => true,
     'cam-find': pref => camFind(pref),
-    'cam-start': (exe, port) => camStart(exe, port || 1234),
-    'cam-stop': () => { camStop(); return true; },
+    'cam-start': (exe, port, opts) => camStart(exe, port || 1234, opts || null),
+    'cam-stop': async () => { await stopCamWait(); return true; },
     'cam-running': () => !!cam,
     'cam-pick': () => null,
     'cam-files': files => camFiles(files),

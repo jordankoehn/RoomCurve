@@ -155,6 +155,9 @@ assert.match(spdifPlay, /hosts: roomcurve_os/);
 assert.match(spdifPlay, /- roomcurve_spdif/);
 assert.match(spdifTasks, /spdif_watcher\.py/);
 assert.doesNotMatch(spdifTasks, /CamillaDSP|SetConfigFilePath/, 'S/PDIF bridge does not drive CamillaDSP directly');
+// CM6206 HID access rules and default USB ID are provisioned by the base role.
+assert.match(read('ansible', 'roles', 'roomcurve_base', 'tasks', 'main.yml'), /99-roomcurve-bitstream-hid\.rules\.j2/);
+assert.match(read('ansible', 'roles', 'roomcurve_base', 'defaults', 'main.yml'), /roomcurve_bitstream_hid_usb_ids:[\s\S]*0d8c:0102/);
 assert.match(read('ansible', 'roles', 'roomcurve_spdif', 'defaults', 'main.yml'), /roomcurve_spdif_extra_usb_ids/);
 assert.match(read('ansible', 'roles', 'roomcurve_spdif', 'defaults', 'main.yml'), /roomcurve_spdif_capture_controls/);
 assert.match(read('ansible', 'roles', 'roomcurve_spdif', 'defaults', 'main.yml'), /roomcurve_spdif_capture_device:\s*"?auto"?/);

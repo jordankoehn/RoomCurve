@@ -115,7 +115,7 @@ require the FUSE 2 compatibility library needed by the AppImage.
 - Full browser control over Wi-Fi with QR code, maximum volume limit, keyboard shortcuts, clip lights
 - Native low-latency audio engine on Windows (C#): output in WASAPI exclusive mode (default, bypasses the Windows mixer), ASIO, or WASAPI shared; on Linux and macOS the sound runs through [CamillaDSP](https://github.com/HEnquist/camilladsp), driven by RoomCurve
 - Interface in English, Italian and German; checks GitHub for new versions at startup
-- **Experimental:** correction of a single speaker from a close measurement (separate FIR filter, off by default); AC3 / E-AC-3 5.1 output on Windows for receivers without multichannel PCM
+- **Experimental:** correction of a single speaker from a close measurement (separate FIR filter, off by default); encoded 5.1 output for receivers without multichannel PCM — AC3 / E-AC-3 on Windows, AC3 over optical S/PDIF (Toslink) on Linux with CamillaDSP, including an automatic stereo PCM / 5.1 AC3 mode ([technical notes](TOSLINK-INPUT-OUTPUT.md))
 - REW link: send measurements to REW, import measurements from REW (open REW or WAV files)
 - Export filters for other programs: multi-rate FIR WAV 44.1–192 kHz (JRiver, Roon, HQPlayer), Equalizer APO, CamillaDSP, REW PEQ, miniDSP biquads, SigmaStudio (ADAU); import PEQ .txt (REW/Topping/AutoEq) and REW .mdat measurements
 - Audyssey .ady target-curve export for Denon/Marantz **in testing**: writes only the target curve into a copy of the MultEQ file (levels, distances and Audyssey filters unchanged; keep a backup)
@@ -150,7 +150,7 @@ RoomCurve Server runs without a monitor, Electron or Xvfb as a plain Node proces
 npm install                 # once
 npm run server              # or: node server/headless.js
 ```
-Requirements: Node 20+, PulseAudio/PipeWire (`pactl`) and CamillaDSP 4. Stable port and secret code are saved in `~/.config/RoomCurve/server.json`; open `http://MINI-PC-ADDRESS:8780/?k=CODE` from a phone or another PC on the home network. Home network only; do not open router ports. Docker: `docker compose -f server/docker-compose.yml up --build`. systemd unit: `server/roomcurve-server.service`. To provision a dedicated Debian 13 mini PC, Raspberry Pi or Orange Pi with Ansible (including optional Bluetooth, AirPlay 2 and Spotify Connect receivers), see [`ansible/README.md`](ansible/README.md). Details: [`server/README-EN.md`](server/README-EN.md).
+Requirements: Node 20+, PulseAudio/PipeWire (`pactl`) and CamillaDSP 4. Stable port and secret code are saved in `~/.config/RoomCurve/server.json`; open `http://MINI-PC-ADDRESS:8780/?k=CODE` from a phone or another PC on the home network. Home network only; do not open router ports. Docker: `docker compose -f server/docker-compose.yml up --build`. systemd unit: `server/roomcurve-server.service`. To provision a dedicated Debian 13 mini PC, Raspberry Pi or Orange Pi with Ansible (including optional Bluetooth, AirPlay 2, Spotify Connect and USB Toslink DAC input bridges (CM6206/CM106-class)), see [`ansible/README.md`](ansible/README.md). Details: [`server/README-EN.md`](server/README-EN.md).
 
 ## How it is built
 | Part | What it does | Runs on the audio in real time? |
@@ -293,7 +293,7 @@ misure e segnalazioni di errori sono benvenuti nella sezione [Issues](../../issu
 - Calibrazione con rumore rosa come nei cinema: media in terzi d'ottava in più posizioni, EQ verso la curva sopra la correzione della stanza, controllo e ritocco
 - Curva per ogni cassa, grafico con tutte le casse, incroci consigliati, misura di verifica attraverso la correzione
 - Curva modificabile nell'RTA, controllo di VB-CABLE mancante o guasto (codice 10)
-- **Sperimentali:** correzione di una singola cassa da una misura da vicino (filtro FIR a parte, spento di serie); uscita AC3 / E-AC-3 5.1 su Windows per amplificatori senza PCM multicanale
+- **Sperimentali:** correzione di una singola cassa da una misura da vicino (filtro FIR a parte, spento di serie); uscita 5.1 codificata per amplificatori senza PCM multicanale: AC3 / E-AC-3 su Windows, AC3 su uscita ottica S/PDIF (Toslink) su Linux con CamillaDSP, con modalità automatica stereo PCM / 5.1 AC3 ([note tecniche](TOSLINK-INPUT-OUTPUT.md))
 - Su Windows usa il suo motore audio (C#), con uscita WASAPI esclusiva (predefinita, salta il mixer di Windows), ASIO o condivisa; su Linux e macOS il suono passa da [CamillaDSP](https://github.com/HEnquist/camilladsp), comandato da RoomCurve con gli stessi filtri
 - Il JavaScript fa solo i calcoli della calibrazione e i grafici: l'audio non passa mai dal JS
 - Il Dolby Atmos non è supportato (viene decodificato dall'amplificatore, non dal PC)
@@ -310,7 +310,7 @@ RoomCurve Server gira senza monitor, senza Electron e senza Xvfb come normale pr
 npm install                 # una volta sola
 npm run server              # oppure: node server/headless.js
 ```
-Servono Node 20+, PulseAudio/PipeWire (`pactl`) e CamillaDSP 4. Porta e codice stabili sono salvati in `~/.config/RoomCurve/server.json`; apri `http://INDIRIZZO-DEL-MINI-PC:8780/?k=CODICE` dal telefono o da un altro PC sulla rete di casa. Solo rete di casa: non aprire porte sul router. Docker: `docker compose -f server/docker-compose.yml up --build`. Servizio systemd: `server/roomcurve-server.service`. Per preparare con Ansible un mini PC, Raspberry Pi o Orange Pi dedicato con Debian 13 (con gli opzionali ricevitori Bluetooth, AirPlay 2 e Spotify Connect), vedi [`ansible/README.md`](ansible/README.md). Dettagli: [`server/README-IT.md`](server/README-IT.md).
+Servono Node 20+, PulseAudio/PipeWire (`pactl`) e CamillaDSP 4. Porta e codice stabili sono salvati in `~/.config/RoomCurve/server.json`; apri `http://INDIRIZZO-DEL-MINI-PC:8780/?k=CODICE` dal telefono o da un altro PC sulla rete di casa. Solo rete di casa: non aprire porte sul router. Docker: `docker compose -f server/docker-compose.yml up --build`. Servizio systemd: `server/roomcurve-server.service`. Per preparare con Ansible un mini PC, Raspberry Pi o Orange Pi dedicato con Debian 13 (con gli opzionali ricevitori Bluetooth, AirPlay 2, Spotify Connect e ponte d'ingresso USB Toslink DAC (classe CM6206/CM106)), vedi [`ansible/README.md`](ansible/README.md). Dettagli: [`server/README-IT.md`](server/README-IT.md).
 
 ## License / Licenza
 GPL-3.0-or-later (from version 3.6.2; earlier versions were MIT), see `LICENSE.txt`. Copyright (C) 2026 orlandinialle12 and RoomCurve contributors. You can use, change and share RoomCurve; anyone who distributes a modified version must publish its source code under the same licence. / Puoi usare, modificare e condividere RoomCurve; chi distribuisce una versione modificata deve pubblicarne il codice con la stessa licenza. Third-party components in `THIRD-PARTY.txt`.
