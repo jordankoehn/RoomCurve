@@ -454,6 +454,7 @@ add_setup_partition() {
 
 publish_image() {
   local image=$OUT/RoomCurve-OS-$IMAGE_NAME.img
+  bash "$SRC/ansible/image/check-image.sh" "$IMG" "$KIND"
   mv "$IMG" "$image"
   rm -f "$image.xz"
   xz -T0 -6 -k "$image"
