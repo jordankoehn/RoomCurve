@@ -9,19 +9,66 @@ board or mini PC.
 
 ## Ready-to-flash image
 
-**Experimental.** The shortest way: no Linux, no Ansible. Every release has two images,
+**Experimental.** Every release has two images,
 free to download without an account.
 
 - **PC, 64-bit**: [RoomCurve-OS-PC.img.xz](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-PC.img.xz) ([checksum](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-PC.img.xz.sha256))
 - **Raspberry Pi, 64-bit**: [RoomCurve-OS-RaspberryPi.img.xz](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-RaspberryPi.img.xz) ([checksum](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-RaspberryPi.img.xz.sha256))
 
+Other SBCs supported by Armbian (Orange Pi, Radxa/Rockchip, ODROID, Banana Pi)
+can be built locally with the `armbian` image target; they are not published
+as release images yet. See [image/DEVELOPERS.md](image/DEVELOPERS.md).
+
 1. Write the image to an 8 GB or larger USB stick (PC) or SD card (Raspberry Pi) with Raspberry Pi Imager
-   (*Use custom*) or balenaEtcher. **Everything on that stick or card is erased.**
-2. Connect the USB sound card, the measurement microphone and the **network cable**, then switch the machine on from
-   that stick or card.
-3. Within 15 minutes open `http://roomcurve.local` from a phone or tablet on the same network. After that, switch the
-   machine off and on to open it from a new device.
-4. Choose the microphone of the machine, which is the first in the list, and measure as in the program.
+   (*Use custom*), balenaEtcher, or `dd`. **Everything on that stick or card is erased.**
+
+   For `dd` on Linux, verify the downloaded checksum, identify the whole-card/whole-stick device (not a partition
+   such as `/dev/sdb1` or `/dev/mmcblk0p1`), unmount its partitions, and write the compressed image directly:
+
+   ```bash
+   sha256sum -c RoomCurve-OS-RaspberryPi.img.xz.sha256
+   lsblk -o NAME,SIZE,MODEL,TRAN
+   sudo umount /dev/sdX?* 2>/dev/null || true
+   xzcat RoomCurve-OS-RaspberryPi.img.xz | sudo dd of=/dev/sdX bs=4M iflag=fullblock oflag=direct status=progress conv=fsync
+   sync
+   ```
+
+   Replace `/dev/sdX` with the actual whole device (for example `/dev/sdb` for a USB stick or `/dev/mmcblk0` for an
+   SD card) and `RoomCurve-OS-RaspberryPi.img.xz` with the downloaded image filename. With a raw `.img` file, use
+   `sudo dd if=RoomCurve-OS-RaspberryPi.img of=/dev/sdX bs=4M status=progress conv=fsync` instead.
+2. Before the first boot, open the small FAT partition labelled **ROOMCURVE** (the setup partition) and edit the text
+   files there:
+   - `roomcurve.txt`: hostname, Ethernet/Wi-Fi, DHCP/static IP and an optional root SSH public key.
+   - `roomcurve-wifi.txt`: Wi-Fi SSID and password. Leave it empty to use wired Ethernet (the default).
+   - `all.yml`: RoomCurve image settings. The web port is `80`, the web token is `changeit` and the advertised
+     receiver name is `RoomCurve`; edit this file to override them (including optional AirPlay, Spotify and Bluetooth
+     names) before first boot.
+   - `all.yml.example`: the complete reference of all Ansible variables, including optional add-ons not installed in
+     the image (such as the iPod output). Copy any values you need into `all.yml`.
+   - `README.txt`: the same summary.
+   The defaults are wired Ethernet with DHCP, hostname `roomcurve`, SSH disabled, port `80`, token `changeit`.
+   Ethernet works with built-in and USB adapters; leaving it enabled as a fallback is recommended when adding Wi-Fi.
+   With a static IP on Wi-Fi only, set `ROOMCURVE_NET_ETHERNET_ENABLED=0` so the same IP is not applied to both.
+   The configured hostname is advertised on the local network as `<hostname>.local` (default `roomcurve.local`);
+   for example, setting `ROOMCURVE_HOSTNAME=roomcurve-livingroom` gives `http://roomcurve-livingroom.local`.
+   Adding a public key in `roomcurve.txt` enables SSH login as `root` with that key only; without a key SSH stays
+   disabled.
+3. Connect the USB sound card, the measurement microphone and the **network cable** (or use the configured Wi-Fi),
+   then switch the machine on from that stick or card. The settings are applied once on first boot, the setup files
+   are copied to `/etc/roomcurve/image-setup/`, and the setup partition is removed so the root filesystem can use
+   the whole stick or card.
+4. Open `http://<hostname>.local/?k=changeit` from a phone or tablet on the same network (with the default hostname
+   this is `http://roomcurve.local/?k=changeit`; use the hostname you set in `roomcurve.txt` and the token you set in
+   `all.yml` if you changed them). During the first 15 minutes after power-on, the bare `http://<hostname>.local`
+   address also redirects automatically to the page with the code filled in. The browser stores a cookie for 30 days,
+   so no reboot is needed to open it from a new device.
+   - If you left `roomcurve_server_key` empty and let RoomCurve generate a random code, open
+     `http://<hostname>.local/` within 15 minutes of power-on and it fills in that code automatically. If you miss the
+     window, switch the machine off and on and open it within 15 minutes again.
+   - Once first boot has removed the setup partition, changing the permanent token requires reflashing with the edited
+     `all.yml` (or editing the server configuration over SSH). Set the token in `all.yml` on the setup partition before
+     first boot if you want to choose it up front.
+5. Choose the microphone of the machine, which is the first in the list, and measure as in the program.
 
 | Board | Image | 5.1 correction |
 |---|---|---|
@@ -32,19 +79,24 @@ free to download without an account.
 | Raspberry Pi 2 **v1.2** | yes | probably; the slowest one |
 | Raspberry Pi 1, Zero, Zero W, 2 **v1.1** | **no** | 32-bit: the audio engine needed here is not available |
 
-**What has been tested:** the PC image starts in a virtual machine (UEFI and BIOS, also with 512 MB of memory); the
-Raspberry Pi image goes through its first start on an emulated ARM machine with a generic kernel; measuring with the
-microphone of the machine works in a simulated room. **What has not:** any real Raspberry Pi, a real sound card, a real
-microphone, listening. 5.1 needs a USB sound card with at least 6 outputs that works without its own driver.
+**What has been tested:** the amd64 image on a real amd64 mini PC and the Orange Pi Zero 2W target on real
+hardware: USB boot, first-boot setup (hostname, root expansion, setup-partition removal), Ethernet and Wi-Fi, SSH
+disabled without a key, Bluetooth/AirPlay/Spotify receivers, and audio output with CamillaDSP correction all work.
+The PC image also starts in a virtual machine (UEFI and BIOS, also with 512 MB of memory), the Raspberry Pi image
+reaches first boot on an emulated ARM machine with a generic kernel, and simulated-room measurement works. **What has
+not:** a real measurement microphone, a real Raspberry Pi, listening; 5.1 needs a USB sound card with at least 6
+outputs that works without its own driver.
 
 The official image updates the **RoomCurve program** automatically (the OS image, kernel and CamillaDSP are still
 replaced by writing a new image and restoring the configuration). Automatic updates wait for 30 minutes without audio
-playing, check every 12 hours and never interrupt playback; updates can also be controlled in Options. The image asks
-for the secret code, has no password account and no SSH. Bluetooth pairing is off until you ask for it.
+playing, check every 12 hours and never interrupt playback; updates can also be controlled in Options. The image has
+no password account and keeps SSH disabled unless a public key is provided on the setup partition. Bluetooth pairing
+is off until you ask for it.
 
 *In breve: scrivi l'immagine su una chiavetta (PC) o scheda SD (Raspberry) da almeno 8 GB, che viene cancellata; collega
-scheda audio USB, microfono e cavo di rete; accendi ed entro 15 minuti apri `http://roomcurve.local` dal telefono.
-Sperimentale: provata solo in macchina virtuale, non ancora su un Raspberry vero.*
+scheda audio USB, microfono e cavo di rete; accendi ed entro 15 minuti apri `http://<hostname>.local` (predefinito
+`roomcurve.local`) dal telefono. Sperimentale: provata su mini PC amd64 e Orange Pi Zero 2W, non ancora su un Raspberry vero; il microfono
+di misura reale non è ancora stato provato.*
 
 ## With Ansible
 
@@ -115,6 +167,17 @@ device and WebSocket port.
 
 ## Configuration
 
+There are two example files:
+
+- `ansible/group_vars/all.yml.example`: complete reference of all settings,
+  including optional add-ons such as `ansible/ipod.yml`. Copy it to
+  `ansible/group_vars/all.yml` when provisioning directly with Ansible.
+- `ansible/group_vars/all.yml.roomcurveos.example`: only the settings baked
+  into and shipped with the ready-to-flash RoomCurve OS image. The image build
+  provisions with this file and places a copy as `all.yml` on the `ROOMCURVE`
+  setup partition for first-boot overrides of the web port/key and receiver
+  names. `all.yml.example` is also shipped there as the complete reference.
+
 The main settings live in `ansible/group_vars/all.yml`:
 
 - `roomcurve_source_mode`
@@ -124,15 +187,18 @@ The main settings live in `ansible/group_vars/all.yml`:
   - `release`: fetch `roomcurve_version` from `roomcurve_repo` on the target.
     Set `roomcurve_version` to a tag or commit that includes
     `server/headless.js`.
-- `roomcurve_server_port`: browser port, default `8780`. Any port from `1` to
-  `65535` is accepted, including privileged ports such as `80`. For a port
+- `roomcurve_server_port`: browser port, default `80` in both example files
+  (the role itself also accepts any port from `1` to `65535`). For a port
   below `1024`, the role gives the unprivileged `roomcurve` service
   `CAP_NET_BIND_SERVICE` and disables its `PrivateTmp`/`ProtectSystem`
   sandboxing (which would otherwise strip the capability on systems without
   `systemd-logind`, such as DietPi).
-- `roomcurve_server_key`: optional fixed secret code. Leave empty and
+- `roomcurve_server_key`: web token (secret code). Both examples use
+  `changeit`; change it before the first boot of an image. Leave empty and
   RoomCurve will generate a stable code in `server.json`. If set, use at least
-  8 URL-safe characters and keep it in an Ansible Vault file.
+  8 URL-safe characters and keep it in an Ansible Vault file when using
+  Ansible directly. On a downloaded image, edit `all.yml` on the `ROOMCURVE`
+  setup partition before the first boot.
 - `roomcurve_user`, `roomcurve_home`, `roomcurve_install_dir`,
   `roomcurve_data_dir`: identity and paths.
 
@@ -225,7 +291,8 @@ ansible-playbook -i ansible/inventory/hosts.ini ansible/receivers.yml --tags spo
 ```
 
 Set the advertised name in `group_vars/all.yml` (shared default, with optional
-per-service overrides):
+per-service overrides). On a downloaded RoomCurve OS image, set the same keys in
+`all.yml` on the setup partition before first boot:
 
 ```yaml
 roomcurve_receiver_name: "Living Room"
