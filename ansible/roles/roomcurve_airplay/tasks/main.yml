@@ -132,6 +132,29 @@
   changed_when: false
   when: not ansible_check_mode
 
+# NQPTP binds port 319 as user nqptp. Upstream relies on a file capability,
+# which some environments (containers, cross-arch qemu builds) do not honor;
+# grant the same capability through systemd as well.
+- name: Create the NQPTP systemd drop-in directory
+  ansible.builtin.file:
+    path: /etc/systemd/system/nqptp.service.d
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Allow NQPTP to bind port 319
+  ansible.builtin.copy:
+    dest: /etc/systemd/system/nqptp.service.d/roomcurve.conf
+    content: |
+      [Service]
+      AmbientCapabilities=CAP_NET_BIND_SERVICE
+      CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reload systemd for NQPTP
+
 - name: Enable and start Avahi and NQPTP
   ansible.builtin.systemd_service:
     name: "{{ item }}"
