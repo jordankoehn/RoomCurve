@@ -57,6 +57,7 @@ function createBrowserServer(options) {
   const onAction = typeof options.onAction === 'function' ? options.onAction : () => {};
   const log = typeof options.log === 'function' ? options.log : () => {};
   const fullApp = !!options.fullApp;
+  const welcome = typeof options.welcome === 'function' ? options.welcome : null;
   const handleRequest = typeof options.handleRequest === 'function' ? options.handleRequest : null;
   const handleUpgrade = typeof options.handleUpgrade === 'function' ? options.handleUpgrade : null;
   const onWatch = typeof options.onWatch === 'function' ? options.onWatch : () => {};
@@ -104,7 +105,21 @@ function createBrowserServer(options) {
     let u;
     try { u = new URL(q.url, 'http://roomcurve.local'); } catch (e) { r.writeHead(400, headers); return r.end(); }
     if (!isPrivateAddress(q.socket && q.socket.remoteAddress)) { r.writeHead(403, headers); return r.end('RoomCurve: solo rete di casa / home network only'); }
-    if (!authorized(q, u)) { r.writeHead(403, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' }); return r.end('RoomCurve: codice sbagliato / wrong code'); }
+    if (!authorized(q, u)) {
+      if (welcome) {
+        let w = null;
+        try { w = welcome(q, u); } catch (e) { log('[server] welcome non riuscito: ' + e.message); }
+        if (w && w.redirect) {
+          r.writeHead(302, { ...headers, Location: w.redirect, 'Referrer-Policy': 'no-referrer' });
+          return r.end();
+        }
+        if (w && w.html) {
+          r.writeHead(w.status || 403, { ...headers, 'Content-Type': 'text/html; charset=utf-8', ...(w.extra || {}) });
+          return r.end(w.html);
+        }
+      }
+      r.writeHead(403, { ...headers, 'Content-Type': 'text/plain; charset=utf-8' }); return r.end('RoomCurve: codice sbagliato / wrong code');
+    }
 
     if (handleRequest) {
       try { if (handleRequest(q, r, u, { headers, authorized: query => authorized(q, query), log })) return; }
