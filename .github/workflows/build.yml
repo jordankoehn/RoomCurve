@@ -172,7 +172,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.release.tag_name || inputs.source_ref || inputs.tag }}
-      - run: sudo apt-get update -q >/dev/null; sudo apt-get install -y -q systemd-container cloud-guest-utils gdisk zerofree xz-utils >/dev/null
+      - run: sudo apt-get update -q >/dev/null; sudo apt-get install -y -q systemd-container cloud-guest-utils gdisk dosfstools zerofree xz-utils >/dev/null
       - run: sudo bash ansible/image/build.sh ${{ matrix.k }} "$PWD/out"
       - name: Accensione in una macchina virtuale
         run: |
