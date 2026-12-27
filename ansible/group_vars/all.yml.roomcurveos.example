@@ -1,0 +1,35 @@
+---
+# RoomCurve OS image defaults.
+#
+# This is the file for the ready-to-flash image and its ROOMCURVE setup
+# partition. It contains only the variables shipped with the image. The
+# complete list of Ansible variables, including optional add-ons, is in
+# ansible/group_vars/all.yml.example.
+#
+# The image build uses this file to provision the image and ships a copy as
+# /all.yml on the setup partition; edit that all.yml to override the baked
+# defaults on first boot.
+
+roomcurve_server_port: 80
+
+# Web token (secret code) for the RoomCurve browser page. Change it before the
+# first boot. It must be at least 8 URL-safe characters ([A-Za-z0-9._~-]).
+# Leave empty to let RoomCurve generate a stable code in server.json.
+roomcurve_server_key: "changeit"
+
+# Optional audio receivers (ansible/receivers.yml): Bluetooth, AirPlay 2 and
+# Spotify Connect. These receivers are included in the image. This name is
+# advertised to phones and computers; first boot applies it from the setup
+# partition's all.yml.
+roomcurve_receiver_name: "RoomCurve"
+roomcurve_bluetooth_adapter: "hci0"
+# Pairing is off by default. It is turned on from the RoomCurve web UI and turns
+# off by itself after 120 seconds.
+# USB Bluetooth dongles have NOT been tested yet; only built-in Bluetooth has.
+# Prefer a USB Bluetooth dongle when present; set false to enable DietPi's
+# onboard controller even with a USB dongle attached.
+roomcurve_bluetooth_prefer_usb: true
+# Per-service overrides are available on first boot from all.yml, e.g.:
+# roomcurve_airplay_name: "Living Room"
+# roomcurve_spotify_name: "Living Room"
+# roomcurve_bluetooth_name: "Living Room"

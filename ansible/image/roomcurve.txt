@@ -1,0 +1,25 @@
+# RoomCurve OS initial settings. Applied once on the first boot.
+# Keep the uppercase KEY=value names; values are case-sensitive.
+
+# Hostname used on the local network (default: roomcurve).
+ROOMCURVE_HOSTNAME=roomcurve
+
+# Network: Ethernet (built-in or USB adapter) is used by default with DHCP.
+# It is recommended to leave Ethernet enabled as a fallback if you also use
+# Wi-Fi. For Wi-Fi, fill in roomcurve-wifi.txt and set
+# ROOMCURVE_NET_WIFI_ENABLED=1. For Wi-Fi with a static IP, set Ethernet to 0
+# because the static IP is applied to every enabled interface.
+ROOMCURVE_NET_ETHERNET_ENABLED=1
+ROOMCURVE_NET_WIFI_ENABLED=0
+# Two-letter Wi-Fi country code (e.g. US, GB, DE, IT).
+ROOMCURVE_NET_WIFI_COUNTRY=US
+
+# 0 = DHCP (default), 1 = static IPv4 address.
+ROOMCURVE_NET_USESTATIC=0
+ROOMCURVE_NET_STATIC_IP=192.168.1.100/24
+ROOMCURVE_NET_STATIC_GATEWAY=192.168.1.1
+ROOMCURVE_NET_STATIC_DNS=9.9.9.9 149.112.112.112
+
+# Paste an SSH public key (for example ssh-ed25519 AAAA... user@host) to
+# enable SSH login as root with that key. Leave empty to keep SSH disabled.
+ROOMCURVE_SSH_PUBKEY=
