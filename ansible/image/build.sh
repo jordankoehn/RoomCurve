@@ -23,6 +23,9 @@ ROOT=
 ESP=
 BOOT_MOUNT=
 IMAGE_NAME=$KIND
+BASE_FILE=
+BASE_SOURCE=
+BASE_SHA256=
 mkdir -p "$R" "$OUT"
 
 container_nsenter() {
@@ -43,6 +46,9 @@ download_base_image() {
       local file=debian-13-generic-amd64.raw
       curl -fsSL -o "$W/$file" "$base/$file"
       curl -fsSL "$base/SHA512SUMS" | grep " $file\$" | (cd "$W" && sha512sum -c -)
+      BASE_FILE=$file
+      BASE_SOURCE=$base/$file
+      BASE_SHA256=$(sha256sum "$W/$file" | cut -d' ' -f1)
       mv "$W/$file" "$IMG"
       ROOT=1
       ESP=15
@@ -51,11 +57,15 @@ download_base_image() {
       IMAGE_NAME=amd64
       ;;
     rpi)
-      local url
+      local url sha
       url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://downloads.raspberrypi.com/raspios_lite_arm64_latest)
       echo "$url"
       curl -fsSL -o "$W/a.img.xz" "$url"
-      echo "$(curl -fsSL "$url.sha256" | cut -d' ' -f1)  $W/a.img.xz" | sha256sum -c -
+      sha=$(curl -fsSL "$url.sha256" | cut -d' ' -f1)
+      echo "$sha  $W/a.img.xz" | sha256sum -c -
+      BASE_FILE=$(basename "$url")
+      BASE_SOURCE=$url
+      BASE_SHA256=$sha
       xz -dc "$W/a.img.xz" > "$IMG"
       rm "$W/a.img.xz"
       ROOT=2
@@ -71,7 +81,10 @@ download_base_image() {
       IMAGE_NAME=$slug
       if [ -n "${ROOMCURVE_BASE_IMAGE:-}" ]; then
         echo "using ROOMCURVE_BASE_IMAGE=$ROOMCURVE_BASE_IMAGE for $board"
+        BASE_FILE=$(basename "$ROOMCURVE_BASE_IMAGE")
+        BASE_SOURCE=$ROOMCURVE_BASE_IMAGE
         if [ -f "$ROOMCURVE_BASE_IMAGE" ]; then
+          BASE_SHA256=$(sha256sum "$ROOMCURVE_BASE_IMAGE" | cut -d' ' -f1)
           if [ "${ROOMCURVE_BASE_IMAGE%.xz}" != "$ROOMCURVE_BASE_IMAGE" ]; then
             xz -dc "$ROOMCURVE_BASE_IMAGE" > "$IMG"
           else
@@ -79,6 +92,7 @@ download_base_image() {
           fi
         else
           curl -fsSL -o "$W/armbian.img.xz" "$ROOMCURVE_BASE_IMAGE"
+          BASE_SHA256=$(sha256sum "$W/armbian.img.xz" | cut -d' ' -f1)
           xz -dc "$W/armbian.img.xz" > "$IMG"
           rm "$W/armbian.img.xz"
         fi
@@ -89,6 +103,9 @@ download_base_image() {
         echo "Armbian board: $asset_board ($file)"
         curl -fsSL -o "$W/$file" "$url"
         echo "$sha256  $W/$file" | sha256sum -c -
+        BASE_FILE=$file
+        BASE_SOURCE=$url
+        BASE_SHA256=$sha256
         xz -dc "$W/$file" > "$IMG"
         rm "$W/$file"
         IMAGE_NAME=$slug
@@ -273,6 +290,24 @@ install_image_files() {
   install -d -m755 "$R/etc/systemd/user/roomcurve-server.service.d"
   printf '[Service]\nEnvironment=ROOMCURVE_WELCOME=1\n' > "$R/etc/systemd/user/roomcurve-server.service.d/20-welcome.conf"
   chmod 644 "$R/etc/systemd/user/roomcurve-server.service.d/20-welcome.conf"
+  local base_license
+  case $KIND in
+    amd64) base_license="Debian GNU/Linux packages; see /usr/share/doc/*/copyright" ;;
+    rpi) base_license="Raspberry Pi OS/Debian packages; see /usr/share/doc/*/copyright" ;;
+    armbian) base_license="Armbian (GPL-2.0) and Debian packages; see /usr/share/doc/*/copyright and upstream licenses" ;;
+  esac
+  install -d -m755 "$R/etc/roomcurve"
+  cat > "$R/etc/roomcurve/image-base.txt" <<EOF
+RoomCurve OS image base
+target=$KIND
+board=${ROOMCURVE_BOARD:-}
+base_file=$BASE_FILE
+base_source=$BASE_SOURCE
+base_sha256=$BASE_SHA256
+license=$base_license
+built_utc=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+EOF
+  chmod 644 "$R/etc/roomcurve/image-base.txt"
   in_ 'systemctl enable roomcurve-firstboot roomcurve-grow avahi-daemon'
 }
 
