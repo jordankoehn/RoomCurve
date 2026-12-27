@@ -1,0 +1,15 @@
+[Unit]
+Description=RoomCurve OS: apply initial image settings
+ConditionPathExists=!/etc/roomcurve/image-setup.done
+After=local-fs.target systemd-udev-settle.service
+Before=NetworkManager.service network.target roomcurve-grow.service roomcurve-bluetooth-pairing.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/roomcurve-firstboot
+TimeoutStartSec=300
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

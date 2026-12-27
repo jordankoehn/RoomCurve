@@ -1,0 +1,675 @@
+#!/usr/bin/python3
+"""RoomCurve OS: apply settings from the ROOMCURVE setup partition on first boot.
+
+The setup partition is a small FAT filesystem on the last partition of the
+image. It contains roomcurve.txt, roomcurve-wifi.txt, README.txt and
+all.yml.example. This script reads them once, configures the system, copies
+the files to /etc/roomcurve/image-setup for reference, removes the setup
+partition and lets roomcurve-grow expand the root filesystem.
+"""
+import grp
+import ipaddress
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = (os.environ.get('ROOMCURVE_FIRSTBOOT_ROOT') or '/').rstrip('/') or '/'
+NO_SYSTEM = os.environ.get('ROOMCURVE_FIRSTBOOT_NO_SYSTEM') == '1'
+CONFIG_DIR_OVERRIDE = os.environ.get('ROOMCURVE_FIRSTBOOT_CONFIG_DIR') or ''
+SETUP_LABEL = 'ROOMCURVE'
+DONE_FILE = '/etc/roomcurve/image-setup.done'
+
+DEFAULTS = {
+    'ROOMCURVE_HOSTNAME': 'roomcurve',
+    'ROOMCURVE_NET_ETHERNET_ENABLED': '1',
+    'ROOMCURVE_NET_WIFI_ENABLED': '0',
+    'ROOMCURVE_NET_WIFI_COUNTRY': 'US',
+    'ROOMCURVE_NET_USESTATIC': '0',
+    'ROOMCURVE_NET_STATIC_IP': '192.168.1.100/24',
+    'ROOMCURVE_NET_STATIC_GATEWAY': '192.168.1.1',
+    'ROOMCURVE_NET_STATIC_DNS': '9.9.9.9 149.112.112.112',
+    'ROOMCURVE_SSH_PUBKEY': '',
+}
+SSH_KEY_RE = re.compile(
+    r'^(ssh-(rsa|ed25519|dss)|ecdsa-sha2-nistp(256|384|521)|'
+    r'sk-ssh-ed25519@openssh\.com|sk-ecdsa-sha2-nistp256@openssh\.com)'
+    r'\s+[A-Za-z0-9+/]+={0,3}(\s+[^\r\n]+)?$'
+)
+KEY_RE = re.compile(r'^[A-Za-z0-9._~-]+$')
+HOSTNAME_RE = re.compile(r'^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$')
+COUNTRY_RE = re.compile(r'^[A-Z]{2}$')
+
+
+def log(message):
+    line = 'roomcurve-firstboot: ' + message
+    print(line, flush=True)
+    try:
+        log_file = rp('/var/log/roomcurve-firstboot.log')
+        os.makedirs(os.path.dirname(log_file), exist_ok=True)
+        with open(log_file, 'a', encoding='utf-8') as f:
+            f.write(time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()) + ' ' + line + '\n')
+    except OSError:
+        pass
+
+
+def rp(path):
+    if ROOT == '/':
+        return path
+    return os.path.join(ROOT, path.lstrip('/'))
+
+
+def run(args, check=False, capture=False, quiet=False):
+    if NO_SYSTEM:
+        log('skipping system command: ' + ' '.join(args))
+        return subprocess.CompletedProcess(args, 0, '', '')
+    log('run: ' + ' '.join(args))
+    try:
+        cp = subprocess.run(args, text=True, capture_output=capture, check=False)
+    except FileNotFoundError:
+        log(args[0] + ' not found')
+        if check:
+            raise
+        return subprocess.CompletedProcess(args, 127, '', '')
+    if cp.returncode != 0 and not quiet:
+        detail = (cp.stderr or cp.stdout or '').strip()
+        log('command failed (' + str(cp.returncode) + '): ' + ' '.join(args) +
+            (': ' + detail if detail else ''))
+    if check and cp.returncode != 0:
+        raise RuntimeError('command failed: ' + ' '.join(args))
+    return cp
+
+
+def write_file(path, text, mode=0o644, owner=None, group=None):
+    target = rp(path)
+    parent = os.path.dirname(target)
+    os.makedirs(parent, exist_ok=True)
+    tmp = target + '.roomcurve-tmp'
+    with open(tmp, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(text)
+    os.chmod(tmp, mode)
+    if owner is not None and not NO_SYSTEM and os.geteuid() == 0:
+        try:
+            shutil.chown(tmp, owner, group)
+        except (LookupError, PermissionError):
+            pass
+    os.replace(tmp, target)
+
+
+def remove_file(path):
+    try:
+        os.remove(rp(path))
+    except FileNotFoundError:
+        pass
+
+
+def read_text(path):
+    try:
+        with open(rp(path), 'r', encoding='utf-8-sig', errors='replace') as f:
+            return f.read()
+    except (FileNotFoundError, IsADirectoryError):
+        return ''
+
+
+def parse_kv(text):
+    values = {}
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith('#') or line.startswith(';') or '=' not in line:
+            continue
+        key, value = line.split('=', 1)
+        key = key.strip()
+        if not re.match(r'^[A-Za-z0-9_\[\]]+$', key):
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in ("'", '"'):
+            value = value[1:-1]
+        if key == 'ROOMCURVE_SSH_PUBKEY' and key in values and value:
+            values[key] = values[key] + '\n' + value
+        else:
+            values[key] = value
+    return values
+
+
+def parse_yaml_scalars(text):
+    values = {}
+    for raw in text.splitlines():
+        if not raw or raw[0].isspace() or raw.lstrip().startswith('#'):
+            continue
+        m = re.match(r'^([A-Za-z0-9_]+)\s*:\s*(.*)$', raw)
+        if not m:
+            continue
+        key, value = m.group(1), m.group(2).strip()
+        if value[:1] in ("'", '"'):
+            quote = value[0]
+            end = value.rfind(quote)
+            value = value[1:end] if end > 0 else value[1:]
+        else:
+            value = re.split(r'\s+#', value, maxsplit=1)[0].strip()
+            if value in ('null', 'Null', 'NULL', '~'):
+                value = ''
+        values[key] = value
+    return values
+
+
+def truthy(value):
+    return str(value).strip().lower() in ('1', 'true', 'yes', 'on')
+
+
+def read_setup_text(config_dir, name):
+    if not config_dir:
+        return ''
+    try:
+        with open(os.path.join(config_dir, name), 'r', encoding='utf-8-sig', errors='replace') as f:
+            return f.read()
+    except (FileNotFoundError, IsADirectoryError):
+        return ''
+
+
+def ssh_keys(value):
+    keys = []
+    for raw in value.splitlines():
+        key = raw.strip()
+        if not key or key.startswith('#'):
+            continue
+        if SSH_KEY_RE.match(key):
+            keys.append(key)
+        else:
+            log('ignoring invalid SSH public key entry')
+    return keys
+
+
+def apply_hostname(values):
+    hostname = (values.get('ROOMCURVE_HOSTNAME', '') or
+                values.get('ROOMCURVE_NET_HOSTNAME', '') or
+                'roomcurve').strip()
+    if not HOSTNAME_RE.match(hostname):
+        log('invalid hostname; using roomcurve')
+        hostname = 'roomcurve'
+    write_file('/etc/hostname', hostname + '\n', 0o644)
+    hosts = read_text('/etc/hosts').splitlines()
+    out = []
+    replaced = False
+    for line in hosts:
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == '127.0.1.1':
+            if not replaced:
+                out.append('127.0.1.1 ' + hostname)
+                replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.append('127.0.1.1 ' + hostname)
+    write_file('/etc/hosts', '\n'.join(out).rstrip('\n') + '\n', 0o644)
+    if not NO_SYSTEM:
+        run(['hostnamectl', 'set-hostname', hostname], quiet=True)
+    log('hostname set to ' + hostname)
+
+
+def static_network(values):
+    if not truthy(values.get('ROOMCURVE_NET_USESTATIC', '0')):
+        return None
+    cidr = values.get('ROOMCURVE_NET_STATIC_IP', '').strip()
+    gateway = values.get('ROOMCURVE_NET_STATIC_GATEWAY', '').strip()
+    dns_text = values.get('ROOMCURVE_NET_STATIC_DNS', '').strip()
+    if cidr and '/' not in cidr:
+        cidr += '/24'
+    try:
+        ipaddress.IPv4Interface(cidr)
+    except ValueError:
+        log('invalid static IPv4 address; using DHCP')
+        return None
+    if gateway:
+        try:
+            ipaddress.IPv4Address(gateway)
+        except ValueError:
+            log('invalid static gateway; using DHCP')
+            return None
+    dns = []
+    for item in re.split(r'[\s,;]+', dns_text):
+        if not item:
+            continue
+        try:
+            ipaddress.IPv4Address(item)
+            dns.append(item)
+        except ValueError:
+            log('ignoring invalid DNS server: ' + item)
+    return {'cidr': cidr, 'gateway': gateway, 'dns': dns}
+
+
+def ipv4_section(static):
+    if not static:
+        return ['method=auto']
+    lines = ['method=manual', 'address1=' + static['cidr'] +
+             ((',' + static['gateway']) if static['gateway'] else '')]
+    if static['dns']:
+        lines.append('dns=' + ';'.join(static['dns']) + ';')
+        lines.append('ignore-auto-dns=true')
+    return lines
+
+
+def keyfile_value(value):
+    return str(value).replace('\\', '\\\\').replace('\n', '\\n').replace('\r', '')
+
+
+def write_network(values, wifi_dir_values):
+    eth_enabled = truthy(values.get('ROOMCURVE_NET_ETHERNET_ENABLED', '1'))
+    wifi_flag = truthy(values.get('ROOMCURVE_NET_WIFI_ENABLED', '0'))
+    ssid = (wifi_dir_values.get('ROOMCURVE_WIFI_SSID', '') or
+            values.get('ROOMCURVE_WIFI_SSID', '') or
+            values.get('ROOMCURVE_NET_WIFI_SSID', '')).strip()
+    key = (wifi_dir_values.get('ROOMCURVE_WIFI_KEY', '') or
+           wifi_dir_values.get('ROOMCURVE_WIFI_PASSWORD', '') or
+           wifi_dir_values.get('ROOMCURVE_WIFI_PASSPHRASE', '') or
+           values.get('ROOMCURVE_WIFI_KEY', '') or
+           values.get('ROOMCURVE_WIFI_PASSWORD', '')).strip()
+    if not ssid:
+        for n in range(8):
+            candidate = wifi_dir_values.get('aWIFI_SSID[' + str(n) + ']', '').strip()
+            if candidate:
+                ssid = candidate
+                key = (wifi_dir_values.get('aWIFI_KEY[' + str(n) + ']', '') or
+                       wifi_dir_values.get('aWIFI_PASSWORD[' + str(n) + ']', '')).strip()
+                break
+    wifi_enabled = bool(ssid) or wifi_flag
+    if wifi_flag and not ssid:
+        log('Wi-Fi is enabled but no SSID was provided; staying on Ethernet if available')
+        wifi_enabled = False
+    static = static_network(values)
+
+    conn_dir = '/etc/NetworkManager/system-connections'
+    os.makedirs(rp(conn_dir), exist_ok=True)
+    try:
+        os.chmod(rp(conn_dir), 0o700)
+    except OSError:
+        pass
+
+    if eth_enabled:
+        eth = [
+            '[connection]',
+            'id=roomcurve-ethernet',
+            'uuid=7c7e4f28-7b5b-4a3b-9f4a-5b4e7a1f0001',
+            'type=ethernet',
+            'autoconnect=true',
+            'autoconnect-priority=50',
+            '',
+            '[ethernet]',
+            '',
+            '[ipv4]',
+        ] + ipv4_section(static) + [
+            '',
+            '[ipv6]',
+            'method=auto',
+            '',
+        ]
+        write_file(conn_dir + '/roomcurve-ethernet.nmconnection', '\n'.join(eth), 0o600)
+    else:
+        remove_file(conn_dir + '/roomcurve-ethernet.nmconnection')
+
+    if wifi_enabled and ssid:
+        wifi = [
+            '[connection]',
+            'id=roomcurve-wifi',
+            'uuid=7c7e4f28-7b5b-4a3b-9f4a-5b4e7a1f0002',
+            'type=wifi',
+            'autoconnect=true',
+            'autoconnect-priority=100',
+            '',
+            '[wifi]',
+            'mode=infrastructure',
+            'ssid=' + keyfile_value(ssid),
+            '',
+        ]
+        if key:
+            wifi += [
+                '[wifi-security]',
+                'key-mgmt=wpa-psk',
+                'psk=' + keyfile_value(key),
+                '',
+            ]
+        wifi += ['[ipv4]'] + ipv4_section(static) + ['', '[ipv6]', 'method=auto', '']
+        write_file(conn_dir + '/roomcurve-wifi.nmconnection', '\n'.join(wifi), 0o600)
+        country = values.get('ROOMCURVE_NET_WIFI_COUNTRY', 'US').strip().upper()
+        if COUNTRY_RE.match(country):
+            write_file('/etc/modprobe.d/roomcurve-wifi.conf',
+                       'options cfg80211 ieee80211_regdom=' + country + '\n', 0o644)
+            wpa_conf = read_text('/etc/wpa_supplicant/wpa_supplicant.conf')
+            lines = [l for l in wpa_conf.splitlines() if not l.strip().startswith('country=')]
+            lines.insert(0, 'country=' + country)
+            if not any(l.strip().startswith('ctrl_interface=') for l in lines):
+                lines.append('ctrl_interface=DIR=/var/run/wpa_supplicant GROUP=netdev')
+            if not any(l.strip().startswith('update_config=') for l in lines):
+                lines.append('update_config=1')
+            write_file('/etc/wpa_supplicant/wpa_supplicant.conf', '\n'.join(lines) + '\n', 0o600)
+            if not NO_SYSTEM:
+                if shutil.which('iw'):
+                    run(['iw', 'reg', 'set', country], quiet=True)
+                if shutil.which('rfkill'):
+                    run(['rfkill', 'unblock', 'wifi'], quiet=True)
+                run(['systemctl', 'enable', '--now', 'wpa_supplicant.service'], quiet=True)
+    else:
+        remove_file(conn_dir + '/roomcurve-wifi.nmconnection')
+    log('network configured: ethernet=%s wifi=%s static=%s' % (
+        'on' if eth_enabled else 'off',
+        'on' if (wifi_enabled and ssid) else 'off',
+        'on' if static else 'off'))
+
+
+def apply_ssh(values):
+    pubkey = (values.get('ROOMCURVE_SSH_PUBKEY', '') or
+              values.get('ROOMCURVE_SSH_PUBLIC_KEY', '') or
+              values.get('ROOMCURVE_SSH_KEY', '') or
+              values.get('AUTO_SETUP_SSH_PUBKEY', ''))
+    keys = ssh_keys(pubkey)
+    ssh_dir = rp('/root/.ssh')
+    if keys:
+        os.makedirs(ssh_dir, mode=0o700, exist_ok=True)
+        try:
+            os.chmod(ssh_dir, 0o700)
+        except OSError:
+            pass
+        write_file('/root/.ssh/authorized_keys', '\n'.join(keys) + '\n', 0o600,
+                   owner='root', group='root')
+        write_file('/etc/ssh/sshd_config.d/00-roomcurve.conf',
+                   'PermitRootLogin prohibit-password\n'
+                   'PubkeyAuthentication yes\n'
+                   'PasswordAuthentication no\n'
+                   'KbdInteractiveAuthentication no\n'
+                   'PermitEmptyPasswords no\n', 0o644)
+        if not NO_SYSTEM:
+            # A locked password ("!") can stop key logins on some PAM setups.
+            # '*' is not a valid password hash, so only the SSH key can log in.
+            run(['usermod', '-p', '*', 'root'], quiet=True)
+            if not any(os.path.exists(rp('/etc/ssh/' + n))
+                       for n in ('ssh_host_ed25519_key', 'ssh_host_rsa_key')):
+                run(['ssh-keygen', '-A'], quiet=True)
+            run(['systemctl', 'daemon-reload'], quiet=True)
+            for unit in ('ssh.service', 'ssh.socket', 'sshd.service'):
+                run(['systemctl', 'unmask', unit], quiet=True)
+            run(['systemctl', 'daemon-reload'], quiet=True)
+            run(['systemctl', 'disable', '--now', 'ssh.socket'], quiet=True)
+            run(['systemctl', 'enable', 'ssh.service'], quiet=True)
+            # firstboot runs before network.target, which ssh.service is ordered
+            # after; a blocking restart would deadlock until the unit timeout.
+            run(['systemctl', 'restart', '--no-block', 'ssh.service'], quiet=True)
+        log('SSH enabled for root with %d public key(s)' % len(keys))
+    else:
+        remove_file('/etc/ssh/sshd_config.d/00-roomcurve.conf')
+        remove_file('/root/.ssh/authorized_keys')
+        if not NO_SYSTEM:
+            for unit in ('ssh.service', 'ssh.socket', 'sshd.service'):
+                run(['systemctl', 'disable', '--now', unit], quiet=True)
+            run(['systemctl', 'mask', 'ssh.service', 'ssh.socket', 'sshd.service'], quiet=True)
+            run(['passwd', '-l', 'root'], quiet=True)
+        log('SSH disabled (no ROOMCURVE_SSH_PUBKEY)')
+
+
+def apply_server_settings(yml):
+    if 'roomcurve_server_port' not in yml and 'roomcurve_server_key' not in yml:
+        return False
+    port = yml.get('roomcurve_server_port', '80') or '80'
+    try:
+        port_num = int(port)
+        if not 1 <= port_num <= 65535:
+            raise ValueError
+    except ValueError:
+        log('invalid roomcurve_server_port; keeping baked default')
+        return False
+    key = yml.get('roomcurve_server_key', 'changeit')
+    if key == '':
+        key = ''
+    elif len(key) < 8 or not KEY_RE.match(key):
+        log('invalid roomcurve_server_key; keeping baked default')
+        return False
+
+    env = '# Managed by roomcurve-firstboot\n'
+    if key:
+        env += 'ROOMCURVE_SERVER_KEY=' + key + '\n'
+    write_file('/etc/roomcurve/server.env', env, 0o640, owner='root', group='roomcurve')
+    write_file('/etc/systemd/user/roomcurve-server.service.d/10-image-config.conf',
+               '[Service]\nEnvironment=ROOMCURVE_SERVER_PORT=' + str(port_num) + '\n', 0o644)
+    bind_dropin = '/etc/systemd/user/roomcurve-server.service.d/10-bind-port.conf'
+    if port_num < 1024:
+        write_file(bind_dropin,
+                   '[Service]\nAmbientCapabilities=CAP_NET_BIND_SERVICE\n'
+                   'PrivateTmp=no\nProtectSystem=no\n', 0o644)
+    else:
+        remove_file(bind_dropin)
+    remove_file('/var/lib/roomcurve/server.json')
+    log('RoomCurve configured: port=%d key=%s' % (port_num, 'set' if key else 'generated'))
+    return True
+
+
+def clean_receiver_name(value):
+    value = (value or '').strip()
+    if (not value or len(value) > 128 or
+            any(ord(ch) < 32 or ord(ch) == 127 for ch in value)):
+        return ''
+    return value
+
+
+def env_quote(value):
+    return '"' + value.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
+def write_airplay_name(name):
+    path = '/etc/roomcurve/airplay.conf'
+    text = read_text(path)
+    if not text:
+        return False
+    updated, count = re.subn(
+        r'(?m)^(\s*name\s*=\s*)[^;\n]*;',
+        lambda m: m.group(1) + json.dumps(name) + ';', text, count=1)
+    if not count:
+        return False
+    write_file(path, updated, 0o640, owner='root', group='roomcurve')
+    return True
+
+
+def write_spotify_name(name):
+    path = '/etc/roomcurve/spotify.env'
+    text = read_text(path)
+    if not text:
+        return False
+    updated, count = re.subn(
+        r'(?m)^LIBRESPOT_NAME=.*$',
+        lambda m: 'LIBRESPOT_NAME=' + env_quote(name), text, count=1)
+    if not count:
+        return False
+    write_file(path, updated, 0o640, owner='root', group='roomcurve')
+    return True
+
+
+def write_bluetooth_name(name):
+    info = read_text('/etc/machine-info').splitlines()
+    line = 'PRETTY_HOSTNAME=' + env_quote(name)
+    out = []
+    replaced = False
+    for old in info:
+        if old.startswith('PRETTY_HOSTNAME='):
+            if not replaced:
+                out.append(line)
+                replaced = True
+        elif old.strip():
+            out.append(old)
+    if not replaced:
+        out.append(line)
+    write_file('/etc/machine-info', '\n'.join(out) + '\n', 0o644)
+    write_file('/etc/roomcurve-bluetooth.name', name + '\n', 0o644)
+    return True
+
+
+def apply_receiver_names(yml):
+    keys = ('roomcurve_receiver_name', 'roomcurve_airplay_name',
+            'roomcurve_spotify_name', 'roomcurve_bluetooth_name')
+    if not any(k in yml for k in keys):
+        return False
+    receiver = clean_receiver_name(yml.get('roomcurve_receiver_name', ''))
+    airplay = clean_receiver_name(yml.get('roomcurve_airplay_name', '')) or receiver
+    spotify = clean_receiver_name(yml.get('roomcurve_spotify_name', '')) or receiver
+    bluetooth = clean_receiver_name(yml.get('roomcurve_bluetooth_name', '')) or receiver
+    if not any((airplay, spotify, bluetooth)):
+        log('invalid receiver name in all.yml; keeping baked names')
+        return False
+    changed = False
+    if airplay and write_airplay_name(airplay):
+        changed = True
+    if spotify and write_spotify_name(spotify):
+        changed = True
+    if bluetooth and write_bluetooth_name(bluetooth):
+        changed = True
+    log('receiver names: airplay=%s spotify=%s bluetooth=%s' % (
+        airplay or 'unchanged', spotify or 'unchanged', bluetooth or 'unchanged'))
+    return changed
+
+
+def apply_roomcurve_settings(config_dir):
+    # Defaults are already baked into the image by Ansible. Only settings from
+    # an explicit all.yml on the setup partition are applied here.
+    text = read_setup_text(config_dir, 'all.yml')
+    if not text:
+        log('no all.yml on setup partition; keeping baked RoomCurve settings')
+        return
+    yml = parse_yaml_scalars(text)
+    applied_server = apply_server_settings(yml)
+    applied_names = apply_receiver_names(yml)
+    if not (applied_server or applied_names):
+        log('all.yml has no applied RoomCurve settings; keeping baked defaults')
+
+
+def copy_setup_files(config_dir):
+    if not config_dir:
+        return
+    dst = rp('/etc/roomcurve/image-setup')
+    if os.path.isdir(dst):
+        shutil.rmtree(dst)
+    os.makedirs(dst, mode=0o755, exist_ok=True)
+    try:
+        names = sorted(os.listdir(config_dir))
+    except OSError as e:
+        log('could not list setup files: ' + str(e))
+        return
+    for name in names:
+        src = os.path.join(config_dir, name)
+        if os.path.isfile(src):
+            try:
+                shutil.copy2(src, os.path.join(dst, name))
+            except OSError as e:
+                log('could not copy setup file %s: %s' % (name, e))
+
+
+def find_and_mount_setup():
+    if CONFIG_DIR_OVERRIDE:
+        return CONFIG_DIR_OVERRIDE, None, None
+    if NO_SYSTEM:
+        return None, None, None
+    dev = None
+    for _ in range(20):
+        cp = run(['blkid', '-L', SETUP_LABEL], capture=True, quiet=True)
+        if cp.returncode == 0 and cp.stdout.strip():
+            dev = cp.stdout.strip().split()[0]
+            break
+        time.sleep(0.25)
+    if not dev:
+        log('setup partition labelled ' + SETUP_LABEL + ' not found')
+        return None, None, None
+    mnt = tempfile.mkdtemp(prefix='roomcurve-setup.')
+    cp = run(['mount', '-t', 'vfat', '-o', 'ro', dev, mnt], capture=True)
+    if cp.returncode != 0:
+        log('could not mount setup partition ' + dev)
+        try:
+            os.rmdir(mnt)
+        except OSError:
+            pass
+        return None, None, None
+    return mnt, dev, mnt
+
+
+def unmount_setup(mount_dir):
+    if not mount_dir:
+        return
+    run(['umount', mount_dir], quiet=True)
+    try:
+        os.rmdir(mount_dir)
+    except OSError:
+        pass
+
+
+def delete_setup_partition(dev):
+    if not dev or NO_SYSTEM:
+        return
+    parent = run(['lsblk', '-no', 'PKNAME', dev], capture=True, quiet=True).stdout.strip()
+    disk = parent if parent.startswith('/dev/') else '/dev/' + parent
+    num = ''
+    try:
+        with open('/sys/class/block/' + os.path.basename(dev) + '/partition') as f:
+            num = f.read().strip()
+    except OSError:
+        pass
+    if not parent or not num:
+        log('could not identify setup partition on ' + dev)
+        return
+    cp = run(['sfdisk', '--no-reread', '--no-tell-kernel', '--delete', disk, num],
+             capture=True, quiet=True)
+    if cp.returncode != 0:
+        log('could not delete setup partition (root expansion will wait)')
+        return
+    # Remove the stale kernel entry explicitly; otherwise growpart cannot
+    # extend the mounted root partition past the old setup partition.
+    run(['partx', '--delete', '--nr', num, disk], quiet=True)
+    run(['partx', '--update', disk], quiet=True)
+    run(['udevadm', 'settle', '--timeout=5'], quiet=True)
+    log('removed setup partition ' + dev)
+
+
+def mark_done():
+    write_file(DONE_FILE, time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()) + '\n', 0o644)
+
+
+def restart_roomcurve_manager():
+    if NO_SYSTEM:
+        return
+    run(['systemctl', 'daemon-reload'], quiet=True)
+    try:
+        uid = pwd.getpwnam('roomcurve').pw_uid
+    except KeyError:
+        return
+    run(['systemctl', 'restart', '--no-block', 'user@%d.service' % uid], quiet=True)
+
+
+def main():
+    if os.path.exists(rp(DONE_FILE)):
+        log('already configured')
+        return 0
+    log('applying initial image settings')
+    config_dir, setup_dev, mount_dir = find_and_mount_setup()
+    try:
+        roomcurve_values = parse_kv(read_setup_text(config_dir, 'roomcurve.txt'))
+        wifi_values = parse_kv(read_setup_text(config_dir, 'roomcurve-wifi.txt'))
+        values = dict(DEFAULTS)
+        values.update(roomcurve_values)
+        apply_hostname(values)
+        write_network(values, wifi_values)
+        apply_roomcurve_settings(config_dir)
+        apply_ssh(values)
+        copy_setup_files(config_dir)
+    finally:
+        unmount_setup(mount_dir)
+    delete_setup_partition(setup_dev)
+    mark_done()
+    restart_roomcurve_manager()
+    log('done')
+    return 0
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except Exception as e:
+        log('FAILED: ' + str(e))
+        sys.exit(1)
