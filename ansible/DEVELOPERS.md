@@ -106,3 +106,8 @@ For persistent development settings, put `roomcurve_source_mode`,
 `roomcurve_repo` and `roomcurve_version` in `ansible/group_vars/all.yml`
 instead of passing `-e` every time. Do not commit local inventory files or
 secrets.
+
+## Building and testing the ready-to-flash images
+
+Image builds, boot tests, local package requirements and cleanup are documented
+in [image/DEVELOPERS.md](image/DEVELOPERS.md).
