@@ -1,21 +1,35 @@
 ---
-# Copy to group_vars/all.yml and adjust as needed.
+# Complete reference for RoomCurve OS Ansible variables.
+# Copy this file to group_vars/all.yml and keep the settings you need.
+# For the ready-to-flash image, use all.yml.roomcurveos.example instead:
+# it contains only the variables shipped and applied on that image.
 
-# local copies the checkout that contains ansible/; useful for testing this
-# branch before it is released. For a pinned release, set release and choose
-# a roomcurve_version (tag or commit) that includes server/headless.js.
+# local   = copy the checkout containing ansible/ to the target (default).
+# release = fetch roomcurve_version from roomcurve_repo on the target.
 roomcurve_source_mode: local
 roomcurve_version: ""
+# roomcurve_repo: "https://github.com/orlandinialle12/RoomCurve.git"
 
-roomcurve_server_port: 8780
+roomcurve_server_port: 80
 
-# Leave empty to let RoomCurve generate and save a stable code in server.json.
-# For a fixed code, store it in an Ansible Vault-encrypted file and use at
-# least 8 URL-safe characters.
-roomcurve_server_key: ""
+# Web token (secret code) for the RoomCurve browser page. It must be at least
+# 8 URL-safe characters ([A-Za-z0-9._~-]). Leave empty to let RoomCurve
+# generate and save a stable code in server.json.
+roomcurve_server_key: "changeit"
 
-# Optional audio receivers (ansible/receivers.yml): Bluetooth, AirPlay 2 and
-# Spotify Connect. This name is advertised to phones and computers.
+# Optional overrides for the target user/paths (role defaults are usually fine).
+# roomcurve_user: roomcurve
+# roomcurve_group: roomcurve
+# roomcurve_home: /home/roomcurve
+# roomcurve_skip_os_check: false
+# roomcurve_install_dir: /opt/roomcurve
+# roomcurve_data_dir: /var/lib/roomcurve
+
+# ---------------------------------------------------------------------------
+# Optional audio receivers (ansible/receivers.yml)
+# Run receivers.yml to install Bluetooth, AirPlay 2 and Spotify Connect.
+# ---------------------------------------------------------------------------
+# Shared name advertised to phones and computers.
 roomcurve_receiver_name: "RoomCurve"
 roomcurve_bluetooth_adapter: "hci0"
 # Pairing is off by default. It is turned on from the RoomCurve web UI and turns
@@ -24,13 +38,17 @@ roomcurve_bluetooth_adapter: "hci0"
 # Prefer a USB Bluetooth dongle when present; set false to enable DietPi's
 # onboard controller even with a USB dongle attached.
 roomcurve_bluetooth_prefer_usb: true
-# Per-service overrides are available, e.g.:
+# Per-service name overrides:
 # roomcurve_airplay_name: "Living Room"
 # roomcurve_spotify_name: "Living Room"
 # roomcurve_bluetooth_name: "Living Room"
 
-# Optional iPod car audio output (ansible/ipod.yml): controls the
-# g_ipod_gadget "high_speed" module option.
+# ---------------------------------------------------------------------------
+# Optional iPod car audio output (ansible/ipod.yml)
+# Only used when you run ipod.yml itself; it is not installed by site.yml,
+# receivers.yml, or the ready-to-flash image.
+# ---------------------------------------------------------------------------
+# Controls the g_ipod_gadget "high_speed" module option:
 #   true  -> high_speed=1, USB_SPEED_HIGH (needed on high-speed-only UDCs
 #            such as the Orange Pi Zero 2W; hosts still negotiate full speed)
 #   false -> high_speed=0, USB_SPEED_FULL (upstream behaviour; for
@@ -38,6 +56,8 @@ roomcurve_bluetooth_prefer_usb: true
 #   null  -> auto: true when the USB device controller supports high speed or
 #            faster, false otherwise (recommended)
 roomcurve_ipod_gadget_high_speed: null
+# Further iPod tuning (sink, kernel headers, gadget repo/version, USB IDs) is
+# documented in ansible/roles/roomcurve_ipod/defaults/main.yml and IPOD.md.
 
 # Optional USB Toslink DAC input bridge (ansible/spdif.yml).
 # The source match, USB IDs and capture controls below target CM6202/CM6206/CM106-class

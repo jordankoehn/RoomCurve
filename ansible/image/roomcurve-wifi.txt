@@ -1,0 +1,5 @@
+# Wi-Fi network for RoomCurve OS (used when Wi-Fi is enabled in roomcurve.txt).
+# Leave both empty to keep the default wired Ethernet connection.
+# The SSID is case-sensitive. Leave the password empty for an open network.
+ROOMCURVE_WIFI_SSID=
+ROOMCURVE_WIFI_KEY=
