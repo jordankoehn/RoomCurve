@@ -1,6 +1,8 @@
 #!/bin/bash
 # RoomCurve OS: builds a ready-to-flash image (experimental).
-# Usage: sudo ansible/image/build.sh amd64|rpi OUT_DIR
+# Usage: sudo ansible/image/build.sh amd64|rpi|armbian OUT_DIR
+# For armbian set ROOMCURVE_BOARD to the Armbian board name (for example
+# ROOMCURVE_BOARD=Orangepizero2w, Rock-4se or Odroidn2l).
 #
 # The base system is booted in a container of the same architecture and
 # provisioned with the existing playbooks (connection: local), cleaned so no
@@ -8,7 +10,7 @@
 # setup partition with the first-boot configuration files is appended.
 set -euxo pipefail
 
-KIND=${1:?usage: build.sh amd64|rpi OUT_DIR}
+KIND=${1:?usage: build.sh amd64|rpi|armbian OUT_DIR}
 OUT=$(realpath "$2")
 SRC=$(realpath "$(dirname "$0")/../..")
 W=$(mktemp -d /var/tmp/rcos.XXXX)
@@ -16,6 +18,12 @@ R=$W/root
 IMG=$W/disk.img
 L=
 INIT_PID=
+TARGET_ARCH=
+ROOT=
+ESP=
+BOOT_MOUNT=
+IMAGE_NAME=$KIND
+ARMBIAN_RELEASE=26.11.0-trunk.137
 mkdir -p "$R" "$OUT"
 
 container_nsenter() {
@@ -39,6 +47,9 @@ download_base_image() {
       mv "$W/$file" "$IMG"
       ROOT=1
       ESP=15
+      BOOT_MOUNT=/boot/efi
+      TARGET_ARCH=x86_64
+      IMAGE_NAME=amd64
       ;;
     rpi)
       local url
@@ -50,9 +61,46 @@ download_base_image() {
       rm "$W/a.img.xz"
       ROOT=2
       ESP=1
+      BOOT_MOUNT=/boot/firmware
+      TARGET_ARCH=arm64
+      IMAGE_NAME=rpi
+      ;;
+    armbian)
+      local board=${ROOMCURVE_BOARD:?set ROOMCURVE_BOARD to an Armbian board name}
+      local url sha256 file slug asset_board
+      slug=$(python3 -c 'import re,sys; print(re.sub(r"[^a-z0-9]+","-",sys.argv[1].lower()).strip("-"))' "$board")
+      IMAGE_NAME=$slug
+      if [ -n "${ROOMCURVE_BASE_IMAGE:-}" ]; then
+        echo "using ROOMCURVE_BASE_IMAGE=$ROOMCURVE_BASE_IMAGE for $board"
+        if [ -f "$ROOMCURVE_BASE_IMAGE" ]; then
+          if [ "${ROOMCURVE_BASE_IMAGE%.xz}" != "$ROOMCURVE_BASE_IMAGE" ]; then
+            xz -dc "$ROOMCURVE_BASE_IMAGE" > "$IMG"
+          else
+            cp "$ROOMCURVE_BASE_IMAGE" "$IMG"
+          fi
+        else
+          curl -fsSL -o "$W/armbian.img.xz" "$ROOMCURVE_BASE_IMAGE"
+          xz -dc "$W/armbian.img.xz" > "$IMG"
+          rm "$W/armbian.img.xz"
+        fi
+      else
+        IFS=$'\t' read -r url sha256 file slug asset_board <<< "$(
+          python3 "$SRC/ansible/image/armbian-board.py" "$board" "$ARMBIAN_RELEASE"
+        )"
+        echo "Armbian board: $asset_board ($file)"
+        curl -fsSL -o "$W/$file" "$url"
+        echo "$sha256  $W/$file" | sha256sum -c -
+        xz -dc "$W/$file" > "$IMG"
+        rm "$W/$file"
+        IMAGE_NAME=$slug
+      fi
+      ROOT=1
+      ESP=
+      BOOT_MOUNT=
+      TARGET_ARCH=arm64
       ;;
     *)
-      echo "unknown image kind: $KIND (expected amd64 or rpi)" >&2
+      echo "unknown image kind: $KIND (expected amd64, rpi or armbian)" >&2
       exit 2
       ;;
   esac
@@ -66,10 +114,8 @@ mount_base_rootfs() {
   e2fsck -fy "${L}p$ROOT" || true
   resize2fs "${L}p$ROOT"
   mount "${L}p$ROOT" "$R"
-  if [ "$KIND" = amd64 ]; then
-    mount "${L}p$ESP" "$R/boot/efi"
-  else
-    mount "${L}p$ESP" "$R/boot/firmware"
+  if [ -n "$ESP" ]; then
+    mount "${L}p$ESP" "$R$BOOT_MOUNT"
   fi
   grep PRETTY "$R/etc/os-release"
 }
@@ -94,6 +140,14 @@ prepare_build_container() {
   fi
   ln -sf /dev/null "$R/etc/systemd/system/systemd-resolved.service"
 
+  if [ "$KIND" = armbian ]; then
+    # Keep Armbian's board Wi-Fi/Bluetooth services enabled (for example
+    # aw859a-wifi/aw859a-bluetooth on Orange Pi Zero 2W); only its first-run
+    # and resize helpers must not run alongside ours.
+    ln -sf /dev/null "$R/etc/systemd/system/armbian-firstrun.service"
+    ln -sf /dev/null "$R/etc/systemd/system/armbian-resize-filesystem.service"
+  fi
+
   # On some hosts /sys is mounted read-only inside systemd-nspawn, which makes
   # systemd-tmpfiles fail on /sys/kernel/debug and cascades into other units.
   # Temporarily hide that tmpfiles entry; it is restored before unmount.
@@ -103,7 +157,7 @@ prepare_build_container() {
 
   # Cross-architecture builds under qemu-user need a small preload helper so
   # systemd's /proc/self/fd executor and SO_PEERGROUPS behave like native.
-  if [ -z "${ROOMCURVE_CROSS_EXEC_SO:-}" ] && [ "$KIND" != amd64 ] && [ "$(uname -m)" != aarch64 ]; then
+  if [ -z "${ROOMCURVE_CROSS_EXEC_SO:-}" ] && [ "$TARGET_ARCH" = arm64 ] && [ "$(uname -m)" != aarch64 ]; then
     if ! command -v clang >/dev/null || ! command -v ld.lld >/dev/null; then
       echo "cross-arch arm64 build needs clang and lld (or set ROOMCURVE_CROSS_EXEC_SO)" >&2
       exit 1
@@ -118,7 +172,7 @@ prepare_build_container() {
     echo /usr/lib/roomcurve-crossexec.so > "$R/etc/ld.so.preload"
   fi
 
-  systemd-nspawn --quiet --resolv-conf=off -D "$R" --boot --machine=rcos --console=pipe > "$OUT/boot-$KIND.log" 2>&1 &
+  systemd-nspawn --quiet --resolv-conf=off -D "$R" --boot --machine=rcos --console=pipe > "$OUT/boot-$IMAGE_NAME.log" 2>&1 &
   wait_for_container
 }
 
@@ -184,9 +238,9 @@ configure_network_services() {
   rm -f "$R/etc/systemd/system/systemd-resolved.service" \
     "$R/etc/systemd/system/NetworkManager.service"
   in_ 'systemctl daemon-reload
-    systemctl disable userconfig.service cloud-init cloud-init-local cloud-config cloud-final 2>/dev/null || true
+    systemctl disable userconfig.service cloud-init cloud-init-local cloud-config cloud-final armbian-firstrun.service armbian-resize-filesystem.service 2>/dev/null || true
     systemctl disable --now systemd-networkd NetworkManager 2>/dev/null || true
-    rm -f /etc/systemd/network/80-roomcurve.network /etc/netplan/*.yaml
+    rm -f /etc/systemd/network/*.network /etc/netplan/*.yaml
     mkdir -p /etc/NetworkManager/system-connections /etc/NetworkManager/conf.d /etc/ssh/sshd_config.d
     rm -f /etc/NetworkManager/system-connections/*
     printf "[main]\ndns=systemd-resolved\nplugins=keyfile\n" > /etc/NetworkManager/conf.d/roomcurve.conf
@@ -229,6 +283,10 @@ clean_rootfs() {
 
     apt-get clean
     rm -rf /var/lib/apt/lists/* /var/log/journal/* /tmp/* /etc/ssh/ssh_host_*
+    if [ -f /etc/armbian-release ]; then
+      rm -f /root/.not_logged_in_yet
+      systemctl mask armbian-firstrun.service armbian-resize-filesystem.service 2>/dev/null || true
+    fi
     journalctl --rotate --vacuum-time=1s || true
     echo roomcurve > /etc/hostname
     sed -i "s/^127.0.1.1.*/127.0.1.1 roomcurve/" /etc/hosts
@@ -317,7 +375,7 @@ add_setup_partition() {
 }
 
 publish_image() {
-  local image=$OUT/RoomCurve-OS-$KIND.img
+  local image=$OUT/RoomCurve-OS-$IMAGE_NAME.img
   mv "$IMG" "$image"
   rm -f "$image.xz"
   xz -T0 -6 -k "$image"
