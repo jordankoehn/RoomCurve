@@ -1,6 +1,7 @@
 'use strict';
 // Static checks for the RoomCurve OS Ansible provisioning files.
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('node:child_process');
@@ -265,6 +266,77 @@ assert.match(headless, /'pulse-route': \(target, fix\) => isRoomcurveOs\(\) \? P
 for (const f of ['main.js', 'preload.js']) assert.doesNotMatch(read(f), /pulse-route|pulseRoute/, `${f}: the desktop program keeps its behaviour`);
 // L'ingresso Toslink opzionale vive nel suo playbook, non in site.yml o receivers.yml.
 for (const f of [['ansible', 'site.yml'], ['ansible', 'receivers.yml']]) assert.doesNotMatch(read(...f), /toslink|cm620\d/i, f.join('/') + ': Toslink stays out of the default playbooks');
+
+// Apply the setup files in a temporary root: hostname, Wi-Fi, static IP, SSH key and all.yml.
+{
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'rc-firstboot-root-'));
+  const cfg = fs.mkdtempSync(path.join(os.tmpdir(), 'rc-firstboot-cfg-'));
+  const runFirstboot = (setup, extraEnv = {}) => {
+    fs.writeFileSync(path.join(cfg, 'roomcurve.txt'), setup.txt || '');
+    fs.writeFileSync(path.join(cfg, 'roomcurve-wifi.txt'), setup.wifi || '');
+    if (setup.yml != null) fs.writeFileSync(path.join(cfg, 'all.yml'), setup.yml);
+    else fs.rmSync(path.join(cfg, 'all.yml'), { force: true });
+    const r = spawnSync('python3', [path.join(root, 'ansible', 'image', 'roomcurve-firstboot')], {
+      env: { ...process.env, ROOMCURVE_FIRSTBOOT_ROOT: tmp, ROOMCURVE_FIRSTBOOT_NO_SYSTEM: '1',
+        ROOMCURVE_FIRSTBOOT_CONFIG_DIR: cfg, ...extraEnv }, encoding: 'utf8'
+    });
+    assert.equal(r.status, 0, r.stderr || r.stdout);
+    return r;
+  };
+  const cleanRoot = () => {
+    for (const name of fs.readdirSync(tmp)) fs.rmSync(path.join(tmp, name), { recursive: true, force: true });
+  };
+  const t = (...p) => fs.readFileSync(path.join(tmp, ...p), 'utf8');
+  try {
+    fs.mkdirSync(path.join(tmp, 'etc', 'roomcurve'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'etc', 'roomcurve', 'airplay.conf'),
+      'general = {\n  name = "RoomCurve";\n  output_backend = "pa";\n};\n');
+    fs.writeFileSync(path.join(tmp, 'etc', 'roomcurve', 'spotify.env'),
+      '# Managed by Ansible.\nLIBRESPOT_NAME="RoomCurve"\nLIBRESPOT_BACKEND=pulseaudio\n');
+    fs.writeFileSync(path.join(tmp, 'etc', 'machine-info'), 'CHASSIS=vm\nPRETTY_HOSTNAME="RoomCurve"\n');
+    runFirstboot({
+      txt: 'ROOMCURVE_HOSTNAME=salotto\nROOMCURVE_NET_USESTATIC=1\nROOMCURVE_NET_STATIC_IP=10.0.0.50/24\n' +
+        'ROOMCURVE_NET_STATIC_GATEWAY=10.0.0.1\nROOMCURVE_NET_STATIC_DNS=9.9.9.9 1.1.1.1\n' +
+        'ROOMCURVE_SSH_PUBKEY=ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey user@example\n',
+      wifi: 'ROOMCURVE_WIFI_SSID=MyNet\nROOMCURVE_WIFI_KEY=secretpass\n',
+      yml: 'roomcurve_server_port: 8080\nroomcurve_server_key: "custom-token-123"\n' +
+        'roomcurve_receiver_name: "Living Room"\nroomcurve_spotify_name: "Spotify Room"\n'
+    });
+    assert.equal(t('etc', 'hostname').trim(), 'salotto');
+    assert.match(t('etc', 'hosts'), /127\.0\.1\.1 salotto/);
+    const wifi = t('etc', 'NetworkManager', 'system-connections', 'roomcurve-wifi.nmconnection');
+    assert.match(wifi, /^ssid=MyNet$/m);
+    assert.match(wifi, /^psk=secretpass$/m);
+    assert.match(wifi, /^address1=10\.0\.0\.50\/24,10\.0\.0\.1$/m);
+    const eth = t('etc', 'NetworkManager', 'system-connections', 'roomcurve-ethernet.nmconnection');
+    assert.match(eth, /^method=manual$/m);
+    assert.match(eth, /^dns=9\.9\.9\.9;1\.1\.1\.1;$/m);
+    assert.match(t('root', '.ssh', 'authorized_keys'), /ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAITestKey/);
+    assert.match(t('etc', 'ssh', 'sshd_config.d', '00-roomcurve.conf'), /PermitRootLogin prohibit-password/);
+    assert.match(t('etc', 'roomcurve', 'server.env'), /ROOMCURVE_SERVER_KEY=custom-token-123/);
+    assert.match(t('etc', 'roomcurve', 'airplay.conf'), /^  name = "Living Room";$/m);
+    assert.match(t('etc', 'roomcurve', 'spotify.env'), /^LIBRESPOT_NAME="Spotify Room"$/m);
+    assert.match(t('etc', 'machine-info'), /^CHASSIS=vm$/m);
+    assert.match(t('etc', 'machine-info'), /^PRETTY_HOSTNAME="Living Room"$/m);
+    assert.equal(t('etc', 'roomcurve-bluetooth.name').trim(), 'Living Room');
+    assert.match(t('etc', 'systemd', 'user', 'roomcurve-server.service.d', '10-image-config.conf'), /ROOMCURVE_SERVER_PORT=8080/);
+    assert.ok(!fs.existsSync(path.join(tmp, 'etc', 'systemd', 'user', 'roomcurve-server.service.d', '10-bind-port.conf')));
+    assert.ok(fs.existsSync(path.join(tmp, 'etc', 'roomcurve', 'image-setup.done')));
+    assert.ok(fs.existsSync(path.join(tmp, 'etc', 'roomcurve', 'image-setup', 'roomcurve.txt')));
+
+    cleanRoot();
+    runFirstboot({});
+    assert.match(t('etc', 'NetworkManager', 'system-connections', 'roomcurve-ethernet.nmconnection'), /^method=auto$/m);
+    assert.ok(!fs.existsSync(path.join(tmp, 'etc', 'NetworkManager', 'system-connections', 'roomcurve-wifi.nmconnection')));
+    assert.ok(!fs.existsSync(path.join(tmp, 'root', '.ssh', 'authorized_keys')));
+    assert.ok(!fs.existsSync(path.join(tmp, 'etc', 'roomcurve', 'server.env')), 'missing all.yml keeps baked server defaults');
+    assert.ok(!fs.existsSync(path.join(tmp, 'etc', 'systemd', 'user', 'roomcurve-server.service.d', '10-image-config.conf')));
+    assert.ok(!fs.existsSync(path.join(tmp, 'etc', 'systemd', 'user', 'roomcurve-server.service.d', '10-bind-port.conf')));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+    fs.rmSync(cfg, { recursive: true, force: true });
+  }
+}
 
 // Bluetooth pairing mode is opt-in and toggled from the RoomCurve web UI only on
 // RoomCurve OS (ROOMCURVE_OS=1), for 120 s; it can never be left always on.
