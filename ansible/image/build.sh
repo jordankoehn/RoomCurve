@@ -1,54 +1,331 @@
 #!/bin/bash
-# RoomCurve OS: builds a ready-to-flash image (experimental). Usage: sudo ansible/image/build.sh amd64|rpi OUT_DIR
-# The base system is booted in a container of the same architecture and provisioned with the existing playbooks (connection: local), then cleaned:
-# no accounts with a password, no SSH, no machine id, no secret code. Everything is created again on the first start of each machine.
+# RoomCurve OS: builds a ready-to-flash image (experimental).
+# Usage: sudo ansible/image/build.sh amd64|rpi OUT_DIR
+#
+# The base system is booted in a container of the same architecture and
+# provisioned with the existing playbooks (connection: local), cleaned so no
+# account has a password, SSH and machine id are reset, then a trailing FAT
+# setup partition with the first-boot configuration files is appended.
 set -euxo pipefail
-KIND=$1; OUT=$(realpath "$2"); SRC=$(realpath "$(dirname "$0")/../.."); W=$(mktemp -d /var/tmp/rcos.XXXX); R=$W/root; IMG=$W/disk.img; mkdir -p "$R" "$OUT"
-case $KIND in
-  amd64) B=https://cloud.debian.org/images/cloud/trixie/latest; F=debian-13-generic-amd64.raw
-    curl -fsSL -o "$W/$F" $B/$F; curl -fsSL $B/SHA512SUMS | grep " $F\$" | (cd "$W" && sha512sum -c -); mv "$W/$F" "$IMG"; ROOT=1; ESP=15 ;;
-  rpi) U=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://downloads.raspberrypi.com/raspios_lite_arm64_latest); echo "$U"
-    curl -fsSL -o "$W/a.img.xz" "$U"; echo "$(curl -fsSL "$U.sha256" | cut -d' ' -f1)  $W/a.img.xz" | sha256sum -c -; xz -dc "$W/a.img.xz" > "$IMG"; rm "$W/a.img.xz"; ROOT=2; ESP=1 ;;
-esac
-truncate -s 7G "$IMG"; [ $KIND = amd64 ] && sgdisk -e "$IMG"; growpart "$IMG" $ROOT
-L=$(losetup -fP --show "$IMG"); e2fsck -fy "${L}p$ROOT" || true; resize2fs "${L}p$ROOT"; mount "${L}p$ROOT" "$R"
-[ $KIND = amd64 ] && mount "${L}p$ESP" "$R/boot/efi" || mount "${L}p$ESP" "$R/boot/firmware"
-grep PRETTY "$R/etc/os-release"
-# the source of this very commit; nothing else from the build machine gets in
-mkdir "$R/root/src"; git -C "$SRC" -c safe.directory='*' archive HEAD | tar -x -C "$R/root/src"
-printf '[roomcurve_os]\nlocalhost ansible_connection=local\n' > "$R/root/hosts.ini"
-cp "$SRC/ansible/group_vars/all.yml.example" "$R/root/src/ansible/group_vars/all.yml"
-touch "$R/etc/cloud/cloud-init.disabled" 2>/dev/null || true
-ln -sf /dev/null "$R/etc/systemd/system/systemd-networkd-wait-online.service"
-cp --remove-destination /run/systemd/resolve/resolv.conf "$R/etc/resolv.conf"; ln -sf /dev/null "$R/etc/systemd/system/systemd-resolved.service"
-systemd-nspawn --quiet --resolv-conf=off -D "$R" --boot --machine=rcos --console=pipe > "$OUT/boot-$KIND.log" 2>&1 & 
-for i in $(seq 60); do systemctl -M rcos is-system-running 2>/dev/null | grep -q "running\|degraded" && break; sleep 2; done
-in_() { systemd-run -M rcos --pipe --wait --quiet -p Environment=DEBIAN_FRONTEND=noninteractive -p Environment=HOME=/root -p WorkingDirectory=/root /bin/bash -euxc "$1"; }
-in_ 'apt-get update; apt-get install -y python3-venv python3-apt git; python3 -m venv --system-site-packages /root/v; /root/v/bin/pip -q install "ansible-core>=2.19,<2.20"'
-in_ 'cd src; /root/v/bin/ansible-playbook -i /root/hosts.ini ansible/site.yml'
-in_ 'cd src; /root/v/bin/ansible-playbook -i /root/hosts.ini ansible/receivers.yml'
-[ $KIND = amd64 ] && in_ 'sed -i "s/^Components:.*/Components: main contrib non-free-firmware/" /etc/apt/sources.list.d/*.sources 2>/dev/null || true; apt-get update; apt-get install -y --no-install-recommends firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 firmware-mediatek firmware-sof-signed intel-microcode amd64-microcode cloud-guest-utils parted'
-in_ 'apt-get install -y --no-install-recommends avahi-daemon libnss-mdns curl cloud-guest-utils'
-echo "== state before cleaning"
-in_ 'id roomcurve; U=$(id -u roomcurve); for s in roomcurve-server roomcurve-airplay roomcurve-spotify roomcurve-bluetooth; do echo "$s: $(runuser -u roomcurve -- env XDG_RUNTIME_DIR=/run/user/$U systemctl --user is-enabled $s) $(runuser -u roomcurve -- env XDG_RUNTIME_DIR=/run/user/$U systemctl --user is-active $s || true)"; done; systemctl is-enabled roomcurve-bluetooth-pairing "bt-agent@hci0" || true; cat /run/roomcurve-bluetooth/pairing.json || true; . /etc/os-release; echo $PRETTY_NAME'
-# image-only pieces: first page without a screen, bigger partition at first start, wired network
-install -m755 "$SRC/ansible/image/roomcurve-welcome.js" "$R/usr/local/bin/roomcurve-welcome"
-install -m755 "$SRC/ansible/image/roomcurve-grow" "$R/usr/local/bin/roomcurve-grow"
-install -m644 "$SRC"/ansible/image/*.service "$R/etc/systemd/system/"
-in_ 'systemctl enable roomcurve-welcome roomcurve-grow avahi-daemon'
-[ $KIND = amd64 ] && printf '[Match]\nName=en* eth*\n[Network]\nDHCP=yes\n' > "$R/etc/systemd/network/80-roomcurve.network" && rm -f "$R/etc/systemd/system/systemd-resolved.service" && in_ 'apt-get install -y systemd-resolved; systemctl enable systemd-networkd systemd-resolved || true; rm -f /etc/netplan/*.yaml; apt-get purge -y cloud-init || true'
-in_ 'systemctl disable userconfig.service 2>/dev/null || true; systemctl mask ssh.service ssh.socket sshswitch.service 2>/dev/null || true; passwd -l root || true
-  U=$(id -u roomcurve); systemctl stop user@$U; systemctl stop roomcurve-updater || true
-  # Official images update themselves by default; "local" is only the way this image was built.
-  printf '{"source":"image","autoUpdate":true}\n' > /etc/roomcurve/update-policy.json
-  rm -rf /var/lib/roomcurve/* /var/lib/roomcurve-bluetooth/* /var/lib/roomcurve-update/* /run/roomcurve-update /root/v /root/src /root/hosts.ini /root/.ansible /root/.cache /var/cache/roomcurve
-  apt-mark auto autoconf automake build-essential libasound2-dev libavahi-client-dev libavahi-common-dev libavcodec-dev libavformat-dev libavutil-dev libconfig-dev libgcrypt20-dev libplist-dev libpopt-dev libpulse-dev libsodium-dev libsoxr-dev libssl-dev libswresample-dev libtool pkg-config uuid-dev xxd python3-venv git >/dev/null || true
-  apt-mark manual $(for b in /usr/local/bin/shairport-sync /usr/local/bin/nqptp /usr/local/bin/camilladsp; do ldd $b | sed -n "s/.*=> \(\/[^ ]*\).*/\1/p"; done | sort -u | while read f; do dpkg -S "$(realpath $f)" 2>/dev/null | cut -d: -f1; done | sort -u) >/dev/null
-  apt-get autoremove -y --purge; for b in shairport-sync nqptp camilladsp; do ldd /usr/local/bin/$b | grep "not found" && exit 1; done; /usr/local/bin/shairport-sync -V; camilladsp --version; node --version; librespot --version || true
-  apt-get clean; rm -rf /var/lib/apt/lists/* /var/log/journal/* /tmp/* /etc/ssh/ssh_host_*; journalctl --rotate --vacuum-time=1s || true; echo roomcurve > /etc/hostname; sed -i "s/^127.0.1.1.*/127.0.1.1 roomcurve/" /etc/hosts; grep -q roomcurve /etc/hosts || echo "127.0.1.1 roomcurve" >> /etc/hosts'
-machinectl poweroff rcos; rm -f "$R/etc/systemd/system/systemd-resolved.service"; for i in $(seq 40); do machinectl show rcos >/dev/null 2>&1 || break; sleep 1; done; sleep 2
-rm -f "$R/etc/systemd/system/systemd-networkd-wait-online.service"; : > "$R/etc/machine-id"; rm -f "$R/var/lib/dbus/machine-id" "$R/var/lib/systemd/random-seed"
-[ $KIND = amd64 ] && { rm -f "$R/etc/resolv.conf"; ln -s /run/systemd/resolve/stub-resolv.conf "$R/etc/resolv.conf"; } || rm -f "$R/etc/resolv.conf"
-echo "== accounts with a password:"; awk -F: '$2 ~ /^\$/ {print $1}' "$R/etc/shadow"; ls -la "$R/var/lib/roomcurve"; df -h "$R" | tail -1
-fstrim -v "$R" || true; umount -R "$R"; e2fsck -fy "${L}p$ROOT" || true; zerofree "${L}p$ROOT" || true; losetup -d "$L"
-P=$OUT/RoomCurve-OS-$KIND.img; mv "$IMG" "$P"; xz -T0 -6 -k "$P"; ls -l "$OUT"; sha256sum "$P.xz" | sed "s#$OUT/##" > "$P.xz.sha256"
+
+KIND=${1:?usage: build.sh amd64|rpi OUT_DIR}
+OUT=$(realpath "$2")
+SRC=$(realpath "$(dirname "$0")/../..")
+W=$(mktemp -d /var/tmp/rcos.XXXX)
+R=$W/root
+IMG=$W/disk.img
+L=
+INIT_PID=
+mkdir -p "$R" "$OUT"
+
+container_nsenter() {
+  nsenter -t "$INIT_PID" -m -p -u -i -- \
+    env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+      HOME=/root DEBIAN_FRONTEND=noninteractive TERM=dumb "$@"
+}
+
+# Run a command inside the build container as root.
+in_() {
+  container_nsenter /bin/bash -euxc "cd /root && $1"
+}
+
+download_base_image() {
+  case $KIND in
+    amd64)
+      local base=https://cloud.debian.org/images/cloud/trixie/latest
+      local file=debian-13-generic-amd64.raw
+      curl -fsSL -o "$W/$file" "$base/$file"
+      curl -fsSL "$base/SHA512SUMS" | grep " $file\$" | (cd "$W" && sha512sum -c -)
+      mv "$W/$file" "$IMG"
+      ROOT=1
+      ESP=15
+      ;;
+    rpi)
+      local url
+      url=$(curl -fsSLI -o /dev/null -w '%{url_effective}' https://downloads.raspberrypi.com/raspios_lite_arm64_latest)
+      echo "$url"
+      curl -fsSL -o "$W/a.img.xz" "$url"
+      echo "$(curl -fsSL "$url.sha256" | cut -d' ' -f1)  $W/a.img.xz" | sha256sum -c -
+      xz -dc "$W/a.img.xz" > "$IMG"
+      rm "$W/a.img.xz"
+      ROOT=2
+      ESP=1
+      ;;
+    *)
+      echo "unknown image kind: $KIND (expected amd64 or rpi)" >&2
+      exit 2
+      ;;
+  esac
+}
+
+mount_base_rootfs() {
+  truncate -s 7G "$IMG"
+  if [ "$KIND" = amd64 ]; then sgdisk -e "$IMG"; fi
+  growpart "$IMG" "$ROOT"
+  L=$(losetup -fP --show "$IMG")
+  e2fsck -fy "${L}p$ROOT" || true
+  resize2fs "${L}p$ROOT"
+  mount "${L}p$ROOT" "$R"
+  if [ "$KIND" = amd64 ]; then
+    mount "${L}p$ESP" "$R/boot/efi"
+  else
+    mount "${L}p$ESP" "$R/boot/firmware"
+  fi
+  grep PRETTY "$R/etc/os-release"
+}
+
+prepare_build_container() {
+  # The source of this commit; nothing else from the build machine gets in.
+  # ROOMCURVE_SOURCE_REV can point at a commit or stash for local testing.
+  mkdir "$R/root/src"
+  git -C "$SRC" -c safe.directory='*' archive "${ROOMCURVE_SOURCE_REV:-HEAD}" | tar -x -C "$R/root/src"
+  printf '[roomcurve_os]\nlocalhost ansible_connection=local\n' > "$R/root/hosts.ini"
+  cp "$SRC/ansible/group_vars/all.yml.roomcurveos.example" "$R/root/src/ansible/group_vars/all.yml"
+
+  touch "$R/etc/cloud/cloud-init.disabled" 2>/dev/null || true
+  ln -sf /dev/null "$R/etc/systemd/system/systemd-networkd-wait-online.service"
+  # Keep NetworkManager off while the container shares the build host's
+  # network; it is enabled again before poweroff.
+  ln -sf /dev/null "$R/etc/systemd/system/NetworkManager.service"
+  if [ -f /run/systemd/resolve/resolv.conf ]; then
+    cp --remove-destination /run/systemd/resolve/resolv.conf "$R/etc/resolv.conf"
+  else
+    cp --remove-destination /etc/resolv.conf "$R/etc/resolv.conf"
+  fi
+  ln -sf /dev/null "$R/etc/systemd/system/systemd-resolved.service"
+
+  # On some hosts /sys is mounted read-only inside systemd-nspawn, which makes
+  # systemd-tmpfiles fail on /sys/kernel/debug and cascades into other units.
+  # Temporarily hide that tmpfiles entry; it is restored before unmount.
+  if [ -f "$R/usr/lib/tmpfiles.d/sys-kernel-debug.conf" ]; then
+    mv "$R/usr/lib/tmpfiles.d/sys-kernel-debug.conf" "$W/sys-kernel-debug.conf"
+  fi
+
+  # Cross-architecture test builds can inject a small preload helper so
+  # systemd's /proc/self/fd exec works under qemu-user binfmt.
+  if [ -n "${ROOMCURVE_CROSS_EXEC_SO:-}" ]; then
+    install -m755 "$ROOMCURVE_CROSS_EXEC_SO" "$R/usr/lib/roomcurve-crossexec.so"
+    echo /usr/lib/roomcurve-crossexec.so > "$R/etc/ld.so.preload"
+  fi
+
+  systemd-nspawn --quiet --resolv-conf=off -D "$R" --boot --machine=rcos --console=pipe > "$OUT/boot-$KIND.log" 2>&1 &
+  wait_for_container
+}
+
+wait_for_container() {
+  local state
+  for _ in $(seq 60); do
+    INIT_PID=$(machinectl show rcos --property=Leader --value 2>/dev/null || true)
+    if [ -n "$INIT_PID" ]; then
+      state=$(timeout 5 nsenter -t "$INIT_PID" -m -p -u -i -- \
+        env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root \
+        /bin/bash -c 'systemctl is-system-running' 2>/dev/null || true)
+      case "$state" in
+        running|degraded) return 0 ;;
+      esac
+    fi
+    sleep 2
+  done
+  echo "container rcos did not finish booting" >&2
+  return 1
+}
+
+provision_rootfs() {
+  in_ 'apt-get update; apt-get install -y python3-venv python3-apt git; python3 -m venv --system-site-packages /root/v; /root/v/bin/pip -q install "ansible-core>=2.19,<2.20"'
+  in_ 'cd src; /root/v/bin/ansible-playbook -i /root/hosts.ini ansible/site.yml'
+  in_ 'cd src; /root/v/bin/ansible-playbook -i /root/hosts.ini ansible/receivers.yml'
+
+  if [ "$KIND" = amd64 ]; then
+    in_ 'sed -i "s/^Components:.*/Components: main contrib non-free-firmware/" /etc/apt/sources.list.d/*.sources 2>/dev/null || true
+      apt-get update
+      apt-get install -y --no-install-recommends firmware-iwlwifi firmware-realtek firmware-atheros firmware-brcm80211 firmware-mediatek firmware-sof-signed intel-microcode amd64-microcode cloud-guest-utils parted'
+  fi
+
+  in_ 'apt-get install -y --no-install-recommends avahi-daemon libnss-mdns curl cloud-guest-utils network-manager wpasupplicant openssh-server iw systemd-resolved'
+
+  echo "== state before cleaning"
+  in_ 'id roomcurve
+    U=$(id -u roomcurve)
+    for s in roomcurve-server roomcurve-airplay roomcurve-spotify roomcurve-bluetooth; do
+      echo "$s: $(runuser -u roomcurve -- env XDG_RUNTIME_DIR=/run/user/$U systemctl --user is-enabled $s) $(runuser -u roomcurve -- env XDG_RUNTIME_DIR=/run/user/$U systemctl --user is-active $s || true)"
+    done
+    systemctl is-enabled roomcurve-bluetooth-pairing "bt-agent@hci0" || true
+    cat /run/roomcurve-bluetooth/pairing.json || true
+    . /etc/os-release
+    echo "$PRETTY_NAME"'
+}
+
+install_image_files() {
+  install -m755 "$SRC/ansible/image/roomcurve-firstboot" "$R/usr/local/bin/roomcurve-firstboot"
+  install -m755 "$SRC/ansible/image/roomcurve-grow" "$R/usr/local/bin/roomcurve-grow"
+  install -m644 "$SRC/ansible/image/roomcurve-firstboot.service" \
+    "$SRC/ansible/image/roomcurve-grow.service" "$R/etc/systemd/system/"
+  install -m644 "$SRC/ansible/group_vars/all.yml.example" "$R/etc/roomcurve/all.yml.example"
+  # Only the ready-to-flash image redirects the bare http://roomcurve.local
+  # page to the code-filled UI during the first 15 minutes after power-on.
+  install -d -m755 "$R/etc/systemd/user/roomcurve-server.service.d"
+  printf '[Service]\nEnvironment=ROOMCURVE_WELCOME=1\n' > "$R/etc/systemd/user/roomcurve-server.service.d/20-welcome.conf"
+  chmod 644 "$R/etc/systemd/user/roomcurve-server.service.d/20-welcome.conf"
+  in_ 'systemctl enable roomcurve-firstboot roomcurve-grow avahi-daemon'
+}
+
+configure_network_services() {
+  # NetworkManager manages Ethernet and Wi-Fi on both images; systemd-resolved does DNS.
+  rm -f "$R/etc/systemd/system/systemd-resolved.service" \
+    "$R/etc/systemd/system/NetworkManager.service"
+  in_ 'systemctl daemon-reload
+    systemctl disable userconfig.service cloud-init cloud-init-local cloud-config cloud-final 2>/dev/null || true
+    systemctl disable --now systemd-networkd NetworkManager 2>/dev/null || true
+    rm -f /etc/systemd/network/80-roomcurve.network /etc/netplan/*.yaml
+    mkdir -p /etc/NetworkManager/system-connections /etc/NetworkManager/conf.d /etc/ssh/sshd_config.d
+    rm -f /etc/NetworkManager/system-connections/*
+    printf "[main]\ndns=systemd-resolved\nplugins=keyfile\n" > /etc/NetworkManager/conf.d/roomcurve.conf
+    systemctl enable NetworkManager systemd-resolved
+    systemctl enable wpa_supplicant 2>/dev/null || true'
+}
+
+clean_rootfs() {
+  in_ 'systemctl mask ssh.service ssh.socket sshd.service sshswitch.service 2>/dev/null || true
+    passwd -l root || true
+    apt-get purge -y cloud-init 2>/dev/null || true
+
+    U=$(id -u roomcurve)
+    systemctl stop user@$U
+    systemctl stop roomcurve-updater || true
+    # Official images update themselves by default; "local" is only the way this image was built.
+    printf '{"source":"image","autoUpdate":true}\n' > /etc/roomcurve/update-policy.json
+    rm -rf /var/lib/roomcurve/* /var/lib/roomcurve-bluetooth/* \
+      /var/lib/roomcurve-update/* /run/roomcurve-update \
+      /root/v /root/src /root/hosts.ini /root/.ansible /root/.cache /var/cache/roomcurve
+
+    apt-mark auto autoconf automake build-essential libasound2-dev libavahi-client-dev \
+      libavahi-common-dev libavcodec-dev libavformat-dev libavutil-dev libconfig-dev \
+      libgcrypt20-dev libplist-dev libpopt-dev libpulse-dev libsodium-dev libsoxr-dev \
+      libssl-dev libswresample-dev libtool pkg-config uuid-dev xxd python3-venv git >/dev/null || true
+    apt-mark manual $(for b in /usr/local/bin/shairport-sync /usr/local/bin/nqptp /usr/local/bin/camilladsp; do
+      ldd $b | sed -n "s/.*=> \(\/[^ ]*\).*/\1/p"
+    done | sort -u | while read -r f; do
+      dpkg -S "$(realpath $f)" 2>/dev/null | cut -d: -f1
+    done | sort -u) >/dev/null
+    apt-get autoremove -y --purge
+
+    for b in shairport-sync nqptp camilladsp; do
+      ldd /usr/local/bin/$b | grep "not found" && exit 1
+    done
+    /usr/local/bin/shairport-sync -V
+    camilladsp --version
+    node --version
+    librespot --version || true
+
+    apt-get clean
+    rm -rf /var/lib/apt/lists/* /var/log/journal/* /tmp/* /etc/ssh/ssh_host_*
+    journalctl --rotate --vacuum-time=1s || true
+    echo roomcurve > /etc/hostname
+    sed -i "s/^127.0.1.1.*/127.0.1.1 roomcurve/" /etc/hosts
+    grep -q roomcurve /etc/hosts || echo "127.0.1.1 roomcurve" >> /etc/hosts'
+}
+
+finalize_rootfs() {
+  container_nsenter /bin/bash -c 'systemctl poweroff' || true
+  for _ in $(seq 40); do
+    machinectl show rcos >/dev/null 2>&1 || break
+    sleep 1
+  done
+  sleep 2
+  if [ -f "$W/sys-kernel-debug.conf" ]; then
+    mv "$W/sys-kernel-debug.conf" "$R/usr/lib/tmpfiles.d/sys-kernel-debug.conf"
+  fi
+  rm -f "$R/etc/ld.so.preload" "$R/usr/lib/roomcurve-crossexec.so"
+
+  # NetworkManager owns networking; keep networkd-wait-online masked so it does
+  # not start and time out on boot.
+  ln -sf /dev/null "$R/etc/systemd/system/systemd-networkd-wait-online.service"
+  rm -f "$R/etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service"
+  : > "$R/etc/machine-id"
+  rm -f "$R/var/lib/dbus/machine-id" "$R/var/lib/systemd/random-seed"
+  rm -f "$R/etc/resolv.conf"
+  ln -s /run/systemd/resolve/stub-resolv.conf "$R/etc/resolv.conf"
+
+  echo "== accounts with a password:"
+  awk -F: '$2 ~ /^\$/ {print $1}' "$R/etc/shadow"
+  ls -la "$R/var/lib/roomcurve"
+  df -h "$R" | tail -1
+
+  fstrim -v "$R" || true
+  umount -R "$R"
+  e2fsck -fy "${L}p$ROOT" || true
+  zerofree "${L}p$ROOT" || true
+  losetup -d "$L"
+  L=
+}
+
+find_loop_partition() {
+  local loop=$1 start=$2 p
+  for p in "$loop"p*; do
+    [ -b "$p" ] || continue
+    if [ "$(cat "/sys/class/block/$(basename "$p")/start" 2>/dev/null)" = "$start" ]; then
+      printf '%s\n' "$p"
+      return 0
+    fi
+  done
+  return 1
+}
+
+add_setup_partition() {
+  # Add the trailing FAT setup partition with the editable txt files and all.yml.example.
+  local setup_type start setup_loop setup_dev mount_dir
+
+  truncate -s +$((4*1024*1024)) "$IMG"
+  if [ "$KIND" = amd64 ]; then
+    sgdisk -e "$IMG" >/dev/null
+    setup_type=EBD0A0A2-B9E5-4433-87C0-68B6B72699C7
+  else
+    setup_type=c
+  fi
+
+  # Start after the last existing partition, aligned to 1 MiB.
+  start=$(sfdisk -J "$IMG" | python3 -c 'import json,sys; ps=json.load(sys.stdin)["partitiontable"]["partitions"]; end=max(p["start"]+p["size"] for p in ps); print(((end+2047)//2048)*2048)')
+  printf 'start=%s,size=2048,type=%s\n' "$start" "$setup_type" | sfdisk -a "$IMG"
+
+  setup_loop=$(losetup -fP --show "$IMG")
+  udevadm settle --timeout=5 || true
+  setup_dev=$(find_loop_partition "$setup_loop" "$start")
+  [ -n "$setup_dev" ]
+
+  mkfs.fat -n ROOMCURVE "$setup_dev" >/dev/null
+  mount_dir=$(mktemp -d)
+  mount "$setup_dev" "$mount_dir"
+  install -m644 "$SRC/ansible/image/roomcurve.txt" "$mount_dir/roomcurve.txt"
+  install -m644 "$SRC/ansible/image/roomcurve-wifi.txt" "$mount_dir/roomcurve-wifi.txt"
+  install -m644 "$SRC/ansible/image/README.txt" "$mount_dir/README.txt"
+  install -m644 "$SRC/ansible/group_vars/all.yml.roomcurveos.example" "$mount_dir/all.yml"
+  install -m644 "$SRC/ansible/group_vars/all.yml.example" "$mount_dir/all.yml.example"
+  sync
+  umount "$mount_dir"
+  rmdir "$mount_dir"
+  losetup -d "$setup_loop"
+}
+
+publish_image() {
+  local image=$OUT/RoomCurve-OS-$KIND.img
+  mv "$IMG" "$image"
+  rm -f "$image.xz"
+  xz -T0 -6 -k "$image"
+  ls -l "$OUT"
+  sha256sum "$image.xz" | sed "s#$OUT/##" > "$image.xz.sha256"
+}
+
+main() {
+  download_base_image
+  mount_base_rootfs
+  prepare_build_container
+  provision_rootfs
+  install_image_files
+  configure_network_services
+  clean_rootfs
+  finalize_rootfs
+  add_setup_partition
+  publish_image
+}
+
+main
