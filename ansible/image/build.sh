@@ -534,7 +534,12 @@ publish_image() {
   local image=$OUT/RoomCurve-OS-$IMAGE_NAME.img
   bash "$SRC/ansible/image/check-image.sh" "$IMG" "$KIND"
   mv "$IMG" "$image"
-  rm -f "$image.xz"
+  rm -f "$image.xz" "$image.xz.sha256"
+  if [ "${ROOMCURVE_SKIP_COMPRESS:-0}" = 1 ]; then
+    echo "skipping xz compression (ROOMCURVE_SKIP_COMPRESS=1)"
+    ls -l "$OUT"
+    return
+  fi
   xz -T0 -6 -k "$image"
   ls -l "$OUT"
   sha256sum "$image.xz" | sed "s#$OUT/##" > "$image.xz.sha256"
