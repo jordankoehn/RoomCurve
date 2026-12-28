@@ -40,7 +40,17 @@ Times vary with download speed, CPU and SSD speed. In testing:
 | `test-boot-rpi.sh` under emulation | ~3–4 minutes to the first page (about 200 s in testing) |
 
 On a slow SBC the final `xz -6` compression can take longer than the
-provisioning itself; the slow Orange Pi Zero 2W run took 83 minutes total.
+provisioning itself; the slow Orange Pi Zero 2W run took 83 minutes total
+(about 30 minutes provisioning plus 53 minutes compression). For local builds
+that only need the raw `.img` file, skip compression with
+`ROOMCURVE_SKIP_COMPRESS=1`; `check-image.sh` still runs, but the `.img.xz` and
+its `.sha256` are not created:
+
+```bash
+sudo env ROOMCURVE_SKIP_COMPRESS=1 bash ansible/image/build.sh amd64 "$PWD/out"
+sudo env ROOMCURVE_BOARD=Orangepizero2w ROOMCURVE_SKIP_COMPRESS=1 \
+  bash ansible/image/build.sh armbian "$PWD/out"
+```
 
 ## 1. Build and test the amd64 image
 
@@ -350,9 +360,6 @@ hardware.
 | Bluetooth / AirPlay / Spotify receivers | ✅ | ✅ | not yet | not yet | not yet |
 | Audio output and CamillaDSP correction | ✅ | ✅ | not yet | not yet | not yet |
 | Measurement microphone | not yet | not yet | not yet | not yet | not yet |
-
-✅ = tested on real hardware. The amd64 mini PC was re-tested with Wi-Fi and no
-SSH key; everything above passed except the measurement microphone.
 
 ## 7. What the boot tests verify
 
