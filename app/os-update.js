@@ -7,6 +7,19 @@
   const X = window.cabina, $ = id => document.getElementById(id);
   const lang = () => (window.RC_LANG || localStorage.getItem('rc-lang') || boot.lang || 'it');
   const T = (it, en, de) => { const l = lang(); return l === 'en' ? en : l === 'de' ? (de || en) : it; };
+  function localError(error, version, current) {
+    const e = String(error || '');
+    let m;
+    if (e === 'la nuova versione non si avvia correttamente') {
+      const from = version || T('La nuova versione', 'The new version', 'Die neue Version');
+      const to = current || T('la versione precedente', 'the previous version', 'die vorherige Version');
+      return T(from + ' non si avvia correttamente: ripristinata la versione ' + to, from + ' did not start correctly and was reverted to ' + to, from + ' ist nicht richtig gestartet und wurde auf ' + to + ' zurückgesetzt');
+    }
+    if ((m = /^la nuova versione non è stata confermata dopo (\d+) avvii$/.exec(e))) return T(e, 'the new version was not confirmed after ' + m[1] + ' starts', 'die neue Version wurde nach ' + m[1] + ' Starts nicht bestätigt');
+    if (e === 'aggiornamento interrotto; ripristinata la versione precedente') return T(e, 'update interrupted; the previous version was restored', 'Aktualisierung unterbrochen; die vorherige Version wurde wiederhergestellt');
+    if (e === 'la release installata non supera la verifica; aggiornamento annullato') return T(e, 'the installed release failed verification; update cancelled', 'das installierte Release hat die Prüfung nicht bestanden; Aktualisierung abgebrochen');
+    return e;
+  }
   let S = null, busy = false, poll = null;
   const panel = () => $('osUpdPanel'), icon = () => $('shUpd'), autoBox = () => $('osUpdAuto');
   function setText(id, text) { const e = $(id); if (e) e.textContent = text; }
@@ -35,7 +48,11 @@
           : T('Nessun audio da ' + (j.idleForMinutes || 0) + ' minuti. Mancano ' + (j.idleRemainingMinutes || 0) + ' minuti.', 'No audio for ' + (j.idleForMinutes || 0) + ' minutes. ' + (j.idleRemainingMinutes || 0) + ' minutes to go.', 'Seit ' + (j.idleForMinutes || 0) + ' Minuten kein Audio. Noch ' + (j.idleRemainingMinutes || 0) + ' Minuten.');
         return T('Attendo che RoomCurve sia pronto…', 'Waiting for RoomCurve to be ready…', 'Warte auf RoomCurve…');
       case 'parking': case 'activating': case 'trial': case 'rolling-back': return T('Aggiornamento in corso. L\'audio riprende tra poco.', 'Updating. Audio will resume shortly.', 'Aktualisierung läuft. Audio wird gleich fortgesetzt.');
-      case 'failed': return T('Aggiornamento non riuscito: ' + (j.error || ''), 'Update failed: ' + (j.error || ''), 'Aktualisierung fehlgeschlagen: ' + (j.error || ''));
+      case 'failed': {
+        const why = localError(j.error, v, s.currentVersion);
+        const msg = T('Aggiornamento non riuscito: ' + why, 'Update failed: ' + why, 'Aktualisierung fehlgeschlagen: ' + why);
+        return j.autoSkipped ? msg + ' ' + T('Non verrà riprovato in automatico: usa «Riprova aggiornamento» oppure attendi una versione più recente.', 'It will not be retried automatically: use “Retry update” or wait for a newer version.', 'Es wird nicht automatisch erneut versucht: „Aktualisierung erneut versuchen“ wählen oder auf eine neuere Version warten.') : msg;
+      }
       default:
         if (s.update || s.incompatible) return '';
         if (s.lastResult && s.lastResult.ok) return T('Aggiornato alla versione ' + s.lastResult.to + '.', 'Updated to version ' + s.lastResult.to + '.', 'Auf Version ' + s.lastResult.to + ' aktualisiert.');
@@ -48,13 +65,18 @@
     S = s;
     if (panel()) panel().hidden = false;
     setText('osUpdTitle', T('Aggiornamenti', 'Updates', 'Aktualisierungen'));
-    const held = ['parking', 'activating', 'trial', 'rolling-back'].includes(s.job && s.job.state);
+    const j = s.job || {};
+    const held = ['parking', 'activating', 'trial', 'rolling-back'].includes(j.state);
     const hasUpdate = !!(s.update && s.update.version && s.update.version !== s.currentVersion);
+    const failedVersion = !!(hasUpdate && j.state === 'failed' && (!j.targetVersion || j.targetVersion === s.update.version));
     const ic = icon();
     if (ic) {
       ic.hidden = !hasUpdate;
+      ic.classList.toggle('fail', failedVersion);
       if (hasUpdate) {
-        ic.title = T('Aggiornamento disponibile: RoomCurve ' + s.update.version, 'Update available: RoomCurve ' + s.update.version, 'Aktualisierung verfügbar: RoomCurve ' + s.update.version);
+        ic.title = failedVersion
+          ? T('Aggiornamento non riuscito: RoomCurve ' + s.update.version, 'Update failed: RoomCurve ' + s.update.version, 'Aktualisierung fehlgeschlagen: RoomCurve ' + s.update.version)
+          : T('Aggiornamento disponibile: RoomCurve ' + s.update.version, 'Update available: RoomCurve ' + s.update.version, 'Aktualisierung verfügbar: RoomCurve ' + s.update.version);
         ic.setAttribute('aria-label', ic.title);
       }
     }
@@ -63,18 +85,25 @@
     setText('osUpdAutoLbl', T('Aggiorna RoomCurve OS automaticamente', 'Update RoomCurve OS automatically', 'RoomCurve OS automatisch aktualisieren'));
     setText('osUpdHint', T('Controlla ogni ' + s.checkIntervalHours + ' ore. Installa da solo dopo ' + s.autoIdleMinutes + ' minuti senza audio e non interrompe mai la riproduzione. Aggiorna RoomCurve, non l\'immagine di sistema.', 'Checks every ' + s.checkIntervalHours + ' hours. Installs by itself after ' + s.autoIdleMinutes + ' minutes without audio and never interrupts playback. Updates RoomCurve, not the OS image.', 'Prüft alle ' + s.checkIntervalHours + ' Stunden. Installiert nach ' + s.autoIdleMinutes + ' Minuten ohne Audio und unterbricht nie die Wiedergabe. Aktualisiert RoomCurve, nicht das Systemabbild.'));
     const check = $('osUpdCheck'), inst = $('osUpdInstall'), cancel = $('osUpdCancel'), notes = $('osUpdNotes');
-    if (check) { check.textContent = T('Controlla aggiornamenti', 'Check for updates', 'Nach Aktualisierungen suchen'); check.disabled = !s.available || busy || (s.job && s.job.state === 'checking') || held; }
+    const manualPending = !!(j.manual && ['downloading', 'preparing', 'waiting-audio'].includes(j.state));
+    if (check) { check.textContent = T('Controlla aggiornamenti', 'Check for updates', 'Nach Aktualisierungen suchen'); check.disabled = !s.available || busy || j.state === 'checking' || held; }
     if (inst) {
-      inst.hidden = !hasUpdate; inst.disabled = busy || held || (s.job && ['downloading', 'preparing', 'waiting-audio'].includes(s.job.state) && s.job.manual);
-      inst.textContent = T('Aggiorna ora', 'Update now', 'Jetzt aktualisieren');
+      inst.hidden = !hasUpdate;
+      inst.disabled = !!(busy || held || j.state === 'checking');
+      inst.textContent = held
+        ? T('Aggiornamento in corso…', 'Updating…', 'Aktualisierung läuft…')
+        : manualPending ? T('Annulla', 'Cancel', 'Abbrechen')
+          : failedVersion ? T('Riprova aggiornamento', 'Retry update', 'Aktualisierung erneut versuchen')
+            : T('Aggiorna ora', 'Update now', 'Jetzt aktualisieren');
     }
-    if (cancel) cancel.hidden = !(s.job && s.job.manual && ['downloading', 'preparing', 'waiting-audio', 'failed'].includes(s.job.state));
+    if (cancel) cancel.hidden = true;
     if (notes) {
       const u = s.update && /^https:\/\//.test(s.update.releaseUrl || '') ? s.update.releaseUrl : '';
       notes.hidden = !u; if (u) notes.href = u;
     }
     const status = !s.available ? T('Non riesco a contattare il servizio di aggiornamento. Riprovo tra poco.', 'Cannot reach the update service. Trying again shortly.', 'Der Aktualisierungsdienst ist nicht erreichbar. Ich versuche es gleich erneut.') : jobText(s);
-    setText('osUpdStatus', status);
+    const statusEl = $('osUpdStatus');
+    if (statusEl) { statusEl.textContent = status; statusEl.classList.toggle('osupdfail', j.state === 'failed'); }
     if (!s.available) { clearTimeout(render.retry); render.retry = setTimeout(refresh, 2000); }
     let last = '';
     if (s.lastCheckAt) last = T('Ultimo controllo: ', 'Last check: ', 'Letzte Prüfung: ') + when(s.lastCheckAt);
@@ -98,8 +127,11 @@
     setText('osUpdTitle', T('Aggiornamenti', 'Updates', 'Aktualisierungen'));
     autoBox().addEventListener('change', () => act(() => X.osUpdateSetAuto(autoBox().checked)));
     $('osUpdCheck').addEventListener('click', () => act(() => X.osUpdateCheck()));
-    $('osUpdInstall').addEventListener('click', () => act(() => X.osUpdateInstall()));
-    $('osUpdCancel').addEventListener('click', () => act(() => X.osUpdateCancel()));
+    $('osUpdInstall').addEventListener('click', () => {
+      const j = S && S.job || {};
+      const pending = j.manual && ['downloading', 'preparing', 'waiting-audio'].includes(j.state);
+      act(() => pending ? X.osUpdateCancel() : X.osUpdateInstall());
+    });
     icon().addEventListener('click', () => {
       if (location.hash !== '#impostazioni') location.hash = '#impostazioni';
       setTimeout(() => { const p = panelEl(); if (p) { p.scrollIntoView({ block: 'center', behavior: 'smooth' }); } }, 80);
