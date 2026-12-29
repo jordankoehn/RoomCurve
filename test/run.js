@@ -1723,3 +1723,15 @@ console.log('3.21 Bassi: un rimbombo non nasconde il calo accanto, e lo sblocco 
   { const v = { intero: false, low0: false }, a = fir(st(cu, calo10), v); ok(Math.abs(a[i] - 2) < .05 && JSON.stringify(a) === JSON.stringify(fir(st(cu, calo10), { ...v, sblocco: true })), 'misure di prima della 3.21: la correzione resta quella di prima'); }
   { const s = o => fir(st(cu, calo10), { isSub: true, fmin: 20, ...o }); ok(JSON.stringify(s({})) === JSON.stringify(s({ sblocco: true })), 'canale del sub: non cambia'); }
 }
+{
+  console.log('Bridge Toslink: blocchi Pulse da 1024 solo se attivo, 2048 di serie');
+  const po = extra => CC.pulseOpts({ samplerate: 48000, chunksize: 1024, capture: { type: 'Pulse', device: 'roomcurve.monitor', channels: 2 }, playback: { type: 'Pulse', device: 'x', channels: 2 }, inOrder: 'wav', outOrder: 'wav', ...extra }, {});
+  ok(po({}).chunksize === 2048, 'Pulse/PipeWire senza bridge: minimo 2048 (protezione dalle interruzioni)');
+  ok(po({ bridge: false }).chunksize === 2048, 'bridge spento: resta 2048');
+  ok(po({ bridge: true }).chunksize === 1024, 'bridge Toslink attivo: consente 1024');
+  ok(po({ bridge: true, chunksize: 4096 }).chunksize === 4096, 'bridge attivo: un valore più alto resta com\'è');
+  ok(po({ chunksize: 4096 }).chunksize === 4096, 'senza bridge: 4096 resta 4096');
+  const A = fs.readFileSync(path.join(__dirname, '../app/app.js'), 'utf8'), CE = fs.readFileSync(path.join(__dirname, '../app/camengine.js'), 'utf8');
+  ok(/cam:\{[^}]*bridge:false/.test(A) && /id="cChunk" class="nofull"/.test(A) && /t\.id==='cChunk'/.test(A) && /Chunksize/.test(A) && /<span style="color:var\(--mu\)">\(meno ritardo, possibili interruzioni\)<\/span>/.test(A), 'UI: Chunksize 1024/2048, 2048 di serie, nota grigia senza etichetta duplicata');
+  ok(/bridge: !!s\.bridge/.test(CE), 'CamillaDSP: il flag bridge arriva a pulseOpts');
+}

@@ -63,7 +63,7 @@
   // PulseAudio/PipeWire: CamillaDSP passa dal modulo ALSA «pulse» (app/pulse-linux.js), che mette ogni canale sulla sua cassa
   let pmap = false, pout = '', pch = 8;
   function opts() {
-    const s = S(), be = s.backend || 'Pulse', o = { samplerate: +s.rate || 48000, chunksize: +s.chunk || 1024, title: 'RoomCurve',
+    const s = S(), be = s.backend || 'Pulse', o = { samplerate: +s.rate || 48000, chunksize: +s.chunk || 1024, bridge: !!s.bridge, title: 'RoomCurve',
       capture: { type: be, device: s.capture || null, channels: +s.inCh || 8 },
       playback: { type: be, device: s.playback || null, channels: +s.outCh || 8 },
       inOrder: s.inOrder || 'wav', outOrder: s.outOrder || 'wav' };
