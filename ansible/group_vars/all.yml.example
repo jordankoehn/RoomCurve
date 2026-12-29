@@ -15,7 +15,7 @@ roomcurve_server_port: 80
 # Web token (secret code) for the RoomCurve browser page. It must be at least
 # 8 URL-safe characters ([A-Za-z0-9._~-]). Leave empty to let RoomCurve
 # generate and save a stable code in server.json.
-roomcurve_server_key: "changeit"
+roomcurve_server_key: ""
 
 # Optional overrides for the target user/paths (role defaults are usually fine).
 # roomcurve_user: roomcurve

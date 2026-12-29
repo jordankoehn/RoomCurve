@@ -12,10 +12,12 @@
 
 roomcurve_server_port: 80
 
-# Web token (secret code) for the RoomCurve browser page. Change it before the
-# first boot. It must be at least 8 URL-safe characters ([A-Za-z0-9._~-]).
-# Leave empty to let RoomCurve generate a stable code in server.json.
-roomcurve_server_key: "changeit"
+# Web token (secret code) for the RoomCurve browser page. It must be at least
+# 8 URL-safe characters ([A-Za-z0-9._~-]). Leave empty (default) to let
+# RoomCurve generate a random code on first boot; within 15 minutes of power-on
+# the bare web page fills that code in automatically. Set it here before first
+# boot to choose a fixed code.
+roomcurve_server_key: ""
 
 # Optional audio receivers (ansible/receivers.yml): Bluetooth, AirPlay 2 and
 # Spotify Connect. These receivers are included in the image. This name is

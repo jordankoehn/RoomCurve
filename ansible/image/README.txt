@@ -19,7 +19,10 @@ Defaults:
   are both supported. Leave Ethernet enabled as a fallback when using Wi-Fi.
 - Wi-Fi is off until you enter an SSID in roomcurve-wifi.txt.
 - SSH is disabled. Adding a public key enables SSH for root (key login only).
-- RoomCurve web port 80, web token "changeit". Change the token before use.
+- RoomCurve web port 80, web token empty: a random code is generated on first
+  boot. Within 15 minutes of power-on, open http://<hostname>.local/ and the
+  page fills that code in automatically. Set roomcurve_server_key in all.yml
+  before first boot to choose a fixed code.
 
 These settings are applied once on the first boot. Then the setup files are
 copied to /etc/roomcurve/image-setup/ on the root filesystem, this partition

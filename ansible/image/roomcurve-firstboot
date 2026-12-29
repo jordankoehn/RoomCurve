@@ -420,10 +420,8 @@ def apply_server_settings(yml):
     except ValueError:
         log('invalid roomcurve_server_port; keeping baked default')
         return False
-    key = yml.get('roomcurve_server_key', 'changeit')
-    if key == '':
-        key = ''
-    elif len(key) < 8 or not KEY_RE.match(key):
+    key = yml.get('roomcurve_server_key', '')
+    if key and (len(key) < 8 or not KEY_RE.match(key)):
         log('invalid roomcurve_server_key; keeping baked default')
         return False
 
