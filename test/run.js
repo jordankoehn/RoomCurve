@@ -1031,6 +1031,19 @@ console.log('RTA: rumore rosa ideale letto piatto sui terzi d\'ottava');
   for (const l of ['2.0', '2.1']) { const x = c(l); ok([0, 1].every(k => x.MatUp[k][k] === x.MatPass[k][k]), l + ': con All Channels automatico la musica non salta di 3 dB dopo 2 secondi'); }
   ok(c('5.1').MatUp[0][0] === 1 && c('7.1').MatPass[3][3] === 1, '5.1 e 7.1: niente cambia');
 }
+{ // impianti 2.0/2.1: il boost del centrale e la normalizzazione valgono anche nella matrice di downmix / 2.0/2.1 layouts: the centre boost and normalization also apply to the downmix matrix
+  console.log('Downmix 2.0: centrale +6 dB e normalizzazione');
+  const D = require('../app/dsp.js'), db = v => 20 * Math.log10(v), p0 = D.defPreset('dm');
+  const base = D.engineConfig(p0, { layout: '2.0', fs: 48000 }), boost = D.engineConfig({ ...p0, dialog: 6 }, { layout: '2.0', fs: 48000 });
+  const rel = x => db(x.MatPass[0][2] / x.MatPass[0][0]);
+  near(rel(base), -3.01, 0.01, 'downmix 2.0: centrale -3 dB rispetto al frontale');
+  near(rel(boost) - rel(base), 6, 0.01, 'dialoghi +6 dB nel downmix 2.0: centrale +6 dB');
+  const nm = D.engineConfig({ ...p0, dialog: 6, dmNorm: true }, { layout: '2.0', fs: 48000 });
+  near(nm.MatPass[0].reduce((s, v) => s + Math.abs(v), 0), 1, 1e-6, 'normalizza downmix: somma dei coefficienti per uscita = 1');
+  near(rel(nm), rel(boost), 0.01, 'normalizza downmix: il rapporto centro/frontale resta quello scelto');
+  const quiet = D.engineConfig({ ...p0, dmNorm: true }, { layout: '2.0', fs: 48000 });
+  near(quiet.MatPass[0].reduce((s, v) => s + Math.abs(v), 0), 1, 1e-6, 'normalizza downmix: senza boost scala comunque alla somma 1');
+}
 { // chi ha salvato prima della 3.20.0 e non tocca niente sente lo stesso suono di allora: le correzioni valgono dal prossimo salvataggio
   console.log('Calibrazioni salvate prima della 3.20.0: stesso suono');
   const D = require('../app/dsp.js'), eq = [{ type: 'peaking', f: 47.5, q: 12, g: 6 }], mk = q => D.normPreset({ ch: [{ peq: eq }], limiter: { on: true, auto: true }, night: true, ...q }), v = mk({}), n = mk({ suono: 2 });

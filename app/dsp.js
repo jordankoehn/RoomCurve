@@ -16,7 +16,7 @@
       ch: Array.from({ length: CH }, defChannel),
       bm: { on: false, xover: 80, subGain: -10, lfeLpf: 120, lfeTrim: 10 },
       limiter: { on: false, ceil: -1, auto: false }, // limitatore e margine automatico spenti di serie per i nuovi profili; le scelte già salvate restano
-      night: false, dialog: 0, upmix: 'off', listen: null
+      night: false, dialog: 0, dmNorm: false, upmix: 'off', listen: null
     };
   }
   function normPreset(p) {
@@ -137,13 +137,20 @@
   /* p.suono = 2: calibrazione salvata dalla 3.20.0 in poi. Le tre correzioni che agiscono mentre si ascolta (LFE e All Channels in 2.0/2.1,
      margine sui filtri stretti, Notte a coppie) valgono solo lì. Una calibrazione salvata prima suona identica finché non la si salva di nuovo. */
   const nuovo = p => p.suono === 2;
-  function matrices(n7, lay, upStyle, prima) {
+  function matrices(n7, lay, upStyle, prima, dialogDb, norm) {
     const I = () => Array.from({ length: 8 }, () => new Array(8).fill(0));
     if (lay === '2.0' || lay === '2.1') {
       // riduzione a stereo (come i lettori: centrale e surround a -3 dB sui due lati), poi tutto a -3 dB per non saturare
-      const pass = I(), g = Math.SQRT1_2; pass[0][0] = g; pass[1][1] = g; pass[0][2] = pass[1][2] = g * g; pass[0][4] = pass[1][5] = g * g; pass[0][6] = pass[1][7] = g * 0.5;
+      const pass = I(), g = Math.SQRT1_2, cm = g * g * Math.pow(10, (dialogDb || 0) / 20);
+      pass[0][0] = g; pass[1][1] = g; pass[0][2] = pass[1][2] = cm; pass[0][4] = pass[1][5] = g * g; pass[0][6] = pass[1][7] = g * 0.5;
       if (lay === '2.1') pass[3][3] = prima ? 1 : g; else {   // anche l'LFE scende come le casse: a 0 dB i bassi dei film erano 3 dB troppo forti
         pass[0][3] = pass[1][3] = g * 0.5; }
+      // Normalize Volume on Downmix (like mpv/Plezy): scale the fold so the sum of coefficients per output never exceeds 1.
+      if (norm) {
+        let maxRow = 0;
+        for (const row of pass) { let s = 0; for (let j = 0; j < 8; j++) s += Math.abs(row[j]); if (s > maxRow) maxRow = s; }
+        if (maxRow > 1) { const scale = 1 / maxRow; for (const row of pass) for (let j = 0; j < 8; j++) row[j] *= scale; }
+      }
       // All Channels qui non aggiunge casse: stessa matrice, così il passaggio automatico non alza la musica di 3 dB dopo 2 secondi
       if (prima) { const up = I(); up[0][0] = 1; up[1][1] = 1; if (lay === '2.1') up[3][3] = 1; return { pass, up, fill: pass }; }
       return { pass, up: pass.map(r => r.slice()), fill: pass };
@@ -181,7 +188,7 @@
   function engineConfig(p, o) {
     p = normPreset(p); o = o || {};
     const fs = o.fs || 48000, lay = o.layout || '5.1', n7 = lay === '7.1', CL = LAYOUTS[lay] || LAYOUTS['5.1'];
-    const { pass, up, fill } = matrices(n7, lay, p.upStyle || 'full', !nuovo(p));
+    const { pass, up, fill } = matrices(n7, lay, p.upStyle || 'full', !nuovo(p), p.dialog || 0, !!p.dmNorm);
     // senza subwoofer: il canale LFE (+10 dB come da standard) va a tutte le casse, divise in modo che la somma in stanza resti giusta,
     // e le casse restano a gamma intera (niente gestione dei bassi)
     const noSub = !!p.noSub && CL.includes(3);

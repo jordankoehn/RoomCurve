@@ -1865,3 +1865,12 @@ Object.assign(window.RC_I18N_DE,{
   "{} Hz ha un punteggio migliore, ma si perdono altri {} dB di volume (limite +1 dB). Adesso: {} dB; proposta: {} dB di volume perso. Applicare comunque? Puoi ripristinare gli incroci precedenti.":"{} Hz hat eine bessere Bewertung, erfordert aber weitere {} dB Pegelabsenkung (Grenze +1 dB). Aktuell: {} dB; Vorschlag: {} dB Pegelabsenkung. Trotzdem übernehmen? Du kannst die vorherigen Trennfrequenzen wiederherstellen.",
   "Migliora":"Besser", "Peggiora":"Schlechter", "Invariato":"Unverändert", "Non disponibile":"Nicht verfügbar"
 });
+
+Object.assign(window.RC_I18N_EN_EXTRA, {
+  "Normalizza il volume nel downmix": "Normalize volume on downmix",
+  "Normalizza il volume nel downmix (solo uscita stereo): abbassa la matrice multicanale → stereo quanto basta perché la somma dei canali non superi il livello d'ingresso. I dialoghi più chiari agiscono sul centrale anche nel downmix stereo.": "Normalize volume on downmix (stereo output only): scales the multichannel → stereo matrix so the sum of channels does not exceed the input level. Clearer dialogue also boosts the centre in the stereo downmix."
+});
+Object.assign(window.RC_I18N_DE, {
+  "Normalizza il volume nel downmix": "Lautstärke beim Downmix normalisieren",
+  "Normalizza il volume nel downmix (solo uscita stereo): abbassa la matrice multicanale → stereo quanto basta perché la somma dei canali non superi il livello d'ingresso. I dialoghi più chiari agiscono sul centrale anche nel downmix stereo.": "Lautstärke beim Downmix normalisieren (nur Stereoausgabe): skaliert die Mehrkanal-→Stereo-Matrix so, dass die Summe der Kanäle den Eingangspegel nicht übersteigt. Klarere Dialoge verstärken die Mitte auch im Stereo-Downmix."
+});
