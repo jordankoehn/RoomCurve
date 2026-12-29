@@ -52,6 +52,13 @@ for f in \
   etc/systemd/system/multi-user.target.wants/roomcurve-firstboot.service \
   etc/systemd/system/multi-user.target.wants/roomcurve-grow.service \
   etc/roomcurve/image-base.txt \
+  etc/roomcurve/update-policy.json \
+  etc/roomcurve-update/public.pem \
+  usr/local/lib/roomcurve-updater/roomcurve-updater.js \
+  usr/local/lib/roomcurve-updater/lib-core.js \
+  etc/systemd/system/roomcurve-updater.service \
+  etc/systemd/system/multi-user.target.wants/roomcurve-updater.service \
+  opt/roomcurve/current \
   etc/systemd/user/roomcurve-server.service.d/20-welcome.conf; do
   # Enabled units are absolute symlinks that point inside the image, not the
   # host, so test for the link itself rather than following it.
@@ -61,9 +68,18 @@ done
 [ -x "$ROOT_MNT/usr/local/bin/roomcurve-grow" ] || fail "roomcurve-grow is not executable"
 grep -q '^base_source=' "$ROOT_MNT/etc/roomcurve/image-base.txt" || fail "image-base.txt has no base source"
 grep -q '^base_sha256=' "$ROOT_MNT/etc/roomcurve/image-base.txt" || fail "image-base.txt has no checksum"
+grep -Eq '^\{"source":"image","autoUpdate":true\}$' "$ROOT_MNT/etc/roomcurve/update-policy.json" ||
+  fail "update-policy.json is not the official-image policy"
+if [ -e "$ROOT_MNT/etc/roomcurve/server.env" ] && grep -q '^ROOMCURVE_SERVER_KEY=' "$ROOT_MNT/etc/roomcurve/server.env"; then
+  fail "server.env has a baked web token instead of an empty default"
+fi
+grep -Eq '^roomcurve_server_key:[[:space:]]*""[[:space:]]*$' "$SETUP_MNT/all.yml" ||
+  fail "setup partition all.yml does not leave roomcurve_server_key empty"
 
 for f in root/src root/v etc/ld.so.preload usr/lib/roomcurve-crossexec.so \
-  etc/roomcurve/image-setup.done var/lib/roomcurve/server.json; do
+  etc/roomcurve/image-setup.done var/lib/roomcurve/server.json \
+  var/lib/roomcurve-update/state.json var/lib/roomcurve-update/prefs.json \
+  var/lib/roomcurve-update/txn.json var/lib/roomcurve-update/available.json; do
   [ ! -e "$ROOT_MNT/$f" ] || fail "build/first-boot residue found: $f"
 done
 

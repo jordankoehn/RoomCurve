@@ -40,13 +40,14 @@ as release images yet. See [image/DEVELOPERS.md](image/DEVELOPERS.md).
    files there:
    - `roomcurve.txt`: hostname, Ethernet/Wi-Fi, DHCP/static IP and an optional root SSH public key.
    - `roomcurve-wifi.txt`: Wi-Fi SSID and password. Leave it empty to use wired Ethernet (the default).
-   - `all.yml`: RoomCurve image settings. The web port is `80`, the web token is `changeit` and the advertised
-     receiver name is `RoomCurve`; edit this file to override them (including optional AirPlay, Spotify and Bluetooth
-     names) before first boot.
+   - `all.yml`: RoomCurve image settings. The web port is `80`, the web token is empty (a random code is generated
+     on first boot) and the advertised receiver name is `RoomCurve`; edit this file to override them (including
+     setting a fixed web token and optional AirPlay, Spotify and Bluetooth names) before first boot.
    - `all.yml.example`: the complete reference of all Ansible variables, including optional add-ons not installed in
      the image (such as the iPod output). Copy any values you need into `all.yml`.
    - `README.txt`: the same summary.
-   The defaults are wired Ethernet with DHCP, hostname `roomcurve`, SSH disabled, port `80`, token `changeit`.
+   The defaults are wired Ethernet with DHCP, hostname `roomcurve`, SSH disabled, port `80`, and an empty token so
+   RoomCurve generates a random code on first boot.
    Ethernet works with built-in and USB adapters; leaving it enabled as a fallback is recommended when adding Wi-Fi.
    With a static IP on Wi-Fi only, set `ROOMCURVE_NET_ETHERNET_ENABLED=0` so the same IP is not applied to both.
    The configured hostname is advertised on the local network as `<hostname>.local` (default `roomcurve.local`);
@@ -57,14 +58,13 @@ as release images yet. See [image/DEVELOPERS.md](image/DEVELOPERS.md).
    then switch the machine on from that stick or card. The settings are applied once on first boot, the setup files
    are copied to `/etc/roomcurve/image-setup/`, and the setup partition is removed so the root filesystem can use
    the whole stick or card.
-4. Open `http://<hostname>.local/?k=changeit` from a phone or tablet on the same network (with the default hostname
-   this is `http://roomcurve.local/?k=changeit`; use the hostname you set in `roomcurve.txt` and the token you set in
-   `all.yml` if you changed them). During the first 15 minutes after power-on, the bare `http://<hostname>.local`
-   address also redirects automatically to the page with the code filled in. The browser stores a cookie for 30 days,
-   so no reboot is needed to open it from a new device.
-   - If you left `roomcurve_server_key` empty and let RoomCurve generate a random code, open
-     `http://<hostname>.local/` within 15 minutes of power-on and it fills in that code automatically. If you miss the
-     window, switch the machine off and on and open it within 15 minutes again.
+4. Open `http://<hostname>.local/` from a phone or tablet on the same network (with the default hostname this is
+   `http://roomcurve.local/`). During the first 15 minutes after power-on, the bare address redirects automatically to
+   the page with the code filled in, from the home network only. The code is random when `roomcurve_server_key` is
+   left empty, or the fixed token you set in `all.yml`. The browser stores a cookie for 30 days, so no reboot is
+   needed to open it from a new device.
+   - If you miss the 15-minute window, switch the machine off and on and open it within 15 minutes again. With SSH
+     access, the generated code is also in `/var/lib/roomcurve/server.json` (or run `roomcurve-url`).
    - Once first boot has removed the setup partition, changing the permanent token requires reflashing with the edited
      `all.yml` (or editing the server configuration over SSH). Set the token in `all.yml` on the setup partition before
      first boot if you want to choose it up front.
@@ -193,12 +193,12 @@ The main settings live in `ansible/group_vars/all.yml`:
   `CAP_NET_BIND_SERVICE` and disables its `PrivateTmp`/`ProtectSystem`
   sandboxing (which would otherwise strip the capability on systems without
   `systemd-logind`, such as DietPi).
-- `roomcurve_server_key`: web token (secret code). Both examples use
-  `changeit`; change it before the first boot of an image. Leave empty and
-  RoomCurve will generate a stable code in `server.json`. If set, use at least
-  8 URL-safe characters and keep it in an Ansible Vault file when using
-  Ansible directly. On a downloaded image, edit `all.yml` on the `ROOMCURVE`
-  setup partition before the first boot.
+- `roomcurve_server_key`: web token (secret code). Both examples leave it
+  empty so RoomCurve generates a random code and saves it in `server.json` on
+  first boot. If set, use at least 8 URL-safe characters and keep it in an
+  Ansible Vault file when using Ansible directly. On a downloaded image, edit
+  `all.yml` on the `ROOMCURVE` setup partition before the first boot to choose
+  the code up front.
 - `roomcurve_user`, `roomcurve_home`, `roomcurve_install_dir`,
   `roomcurve_data_dir`: identity and paths.
 

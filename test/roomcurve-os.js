@@ -324,6 +324,32 @@ for (const f of [['ansible', 'site.yml'], ['ansible', 'receivers.yml']]) assert.
     assert.ok(fs.existsSync(path.join(tmp, 'etc', 'roomcurve', 'image-setup.done')));
     assert.ok(fs.existsSync(path.join(tmp, 'etc', 'roomcurve', 'image-setup', 'roomcurve.txt')));
 
+    // An empty (or omitted) key lets RoomCurve generate a random code on first
+    // boot, and first boot must leave the automatic-update policy/state alone.
+    cleanRoot();
+    fs.mkdirSync(path.join(tmp, 'var', 'lib', 'roomcurve'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'var', 'lib', 'roomcurve', 'server.json'), '{"key":"stale"}\n');
+    fs.mkdirSync(path.join(tmp, 'etc', 'roomcurve'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'etc', 'roomcurve', 'update-policy.json'),
+      '{"source":"image","autoUpdate":true}\n');
+    fs.mkdirSync(path.join(tmp, 'var', 'lib', 'roomcurve-update'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'var', 'lib', 'roomcurve-update', 'prefs.json'),
+      '{"autoUpdate":true}\n');
+    runFirstboot({ yml: 'roomcurve_server_port: 8080\n' });
+    assert.match(t('etc', 'roomcurve', 'server.env'), /Managed by roomcurve-firstboot/);
+    assert.doesNotMatch(t('etc', 'roomcurve', 'server.env'), /ROOMCURVE_SERVER_KEY=/);
+    assert.ok(!fs.existsSync(path.join(tmp, 'var', 'lib', 'roomcurve', 'server.json')),
+      'empty key clears server.json so a random key is generated on first boot');
+    assert.equal(t('etc', 'roomcurve', 'update-policy.json'), '{"source":"image","autoUpdate":true}\n');
+    assert.equal(t('var', 'lib', 'roomcurve-update', 'prefs.json'), '{"autoUpdate":true}\n');
+
+    cleanRoot();
+    fs.mkdirSync(path.join(tmp, 'var', 'lib', 'roomcurve'), { recursive: true });
+    fs.writeFileSync(path.join(tmp, 'var', 'lib', 'roomcurve', 'server.json'), '{"key":"stale"}\n');
+    runFirstboot({ yml: 'roomcurve_server_port: 8080\nroomcurve_server_key: ""\n' });
+    assert.doesNotMatch(t('etc', 'roomcurve', 'server.env'), /ROOMCURVE_SERVER_KEY=/);
+    assert.ok(!fs.existsSync(path.join(tmp, 'var', 'lib', 'roomcurve', 'server.json')));
+
     cleanRoot();
     runFirstboot({});
     assert.match(t('etc', 'NetworkManager', 'system-connections', 'roomcurve-ethernet.nmconnection'), /^method=auto$/m);

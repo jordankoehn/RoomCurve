@@ -173,8 +173,10 @@ typically around 2–4 GB depending on the target (the amd64 image is about
 
 Before the image is compressed, `ansible/image/check-image.sh` verifies the
 finished image (root filesystem, setup partition contents, first-boot units,
-no password hashes, Armbian first-run masking, and absence of temporary build
-files). It can also be run manually:
+no password hashes, Armbian first-run masking, absence of temporary build
+files, the official-image update policy with the updater installed, and an
+empty default web token in `all.yml` and `server.env`). It can also be run
+manually:
 
 ```bash
 sudo bash ansible/image/check-image.sh out/RoomCurve-OS-orangepizero2w.img armbian
