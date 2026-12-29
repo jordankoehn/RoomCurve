@@ -61,6 +61,7 @@ class UpdateDaemon {
     this.sched = { lastCheckAt: 0, lastCheckOk: null, lastCheckError: '', failCount: 0, nextCheckAt: 0 };
     this.lastResult = null;
     this.incompatible = null;
+    this.failedUpdate = null;   // a version that failed is skipped automatically until a newer one or "Update now"
     this.load();
   }
   /* ---------- persistent state and release inspection ---------- */
@@ -86,6 +87,8 @@ class UpdateDaemon {
     if (st.sched) this.sched = Object.assign(this.sched, st.sched);
     if (st.lastResult) this.lastResult = st.lastResult;
     if (st.incompatible) this.incompatible = st.incompatible;
+    if (st.failedUpdate && st.failedUpdate.version) this.failedUpdate = st.failedUpdate;
+    if (this.failedUpdate && !newer(this.failedUpdate.version, this.currentVersion())) this.failedUpdate = null;
     if (!this.sched.nextCheckAt) this.sched.nextCheckAt = this.now() + this.cfg.initialDelayMs;
     this.ensureBaseline();
     const avail = readJson(this.p('available.json'), null);
@@ -96,10 +99,12 @@ class UpdateDaemon {
         if (newer(avail.version, this.currentVersion())) this.available = avail;
       } catch (e) { this.log('manifest disponibile ignorato: ' + e.message); }
     }
+    if (this.available && this.failedUpdate && newer(this.available.version, this.failedUpdate.version)) this.failedUpdate = null;
+    this.syncBlockedFailure();
   }
   savePrefs() { writeJson(this.p('prefs.json'), this.prefs); }
   saveState() {
-    writeJson(this.p('state.json'), { sched: this.sched, lastResult: this.lastResult, incompatible: this.incompatible || null });
+    writeJson(this.p('state.json'), { sched: this.sched, lastResult: this.lastResult, incompatible: this.incompatible || null, failedUpdate: this.failedUpdate || null });
     if (this.available) writeJson(this.p('available.json'), this.available); else removeDurable(this.p('available.json'));
   }
   currentRel() { try { return path.basename(fs.readlinkSync(path.join(this.cfg.installDir, 'current'))); } catch (e) { return ''; } }
@@ -108,6 +113,31 @@ class UpdateDaemon {
     try { return JSON.parse(fs.readFileSync(path.join(this.releaseDir(this.currentRel()), 'package.json'), 'utf8')).version || '0.0.0'; } catch (e) { return '0.0.0'; }
   }
   releaseId(m) { return m.version + '-' + m.asset.sha256.slice(0, 12); }
+  autoBlocked(m) {
+    if (!m || !this.failedUpdate) return false;
+    return !newer(m.version, this.failedUpdate.version);
+  }
+  recordFailure(m, why) {
+    const version = (m && m.version) || this.job.targetVersion || (this.available && this.available.version) || '';
+    this.failedUpdate = {
+      version,
+      releaseId: m && m.asset && m.asset.sha256 ? this.releaseId(m) : '',
+      error: String(why || ''),
+      at: this.now()
+    };
+    this.manualRequested = false;
+    this.job = { state: 'failed', targetVersion: version || null, manual: false, progress: 0, error: String(why || ''), since: this.now() };
+  }
+  syncBlockedFailure() {
+    const m = this.available;
+    if (!m || !this.autoBlocked(m) || this.manualRequested) return false;
+    if (this.currentRel() === this.releaseId(m) && !newer(m.version, this.currentVersion())) return false;
+    this.job = {
+      state: 'failed', targetVersion: m.version, manual: false, progress: 0,
+      error: (this.failedUpdate && this.failedUpdate.error) || '', since: (this.failedUpdate && this.failedUpdate.at) || this.now()
+    };
+    return true;
+  }
   manifestPath(id) { return this.p('manifests/' + id + '.json'); }
   baselinePath(id) { return this.p('manifests/' + id + '.local.json'); }
   // The release installed by Ansible has no signed update manifest. Snapshot its files once, in
@@ -205,13 +235,14 @@ class UpdateDaemon {
   }
   async checkNow() {
     if (this.job.state === 'checking' || this.job.state === 'activating' || this.job.state === 'trial' || this.job.state === 'rolling-back') return;
-    const was = this.job.state;
+    const manual = this.manualRequested;
     this.job = { state: 'checking', targetVersion: null, manual: false, progress: 0, error: '', since: this.now() };
     try {
       const r = await this.fetchUpdate(), m = r.manifest;
       this.sched.lastCheckAt = this.now(); this.sched.lastCheckOk = true; this.sched.lastCheckError = ''; this.sched.failCount = 0;
       if (!r.compatible) {
         this.available = null; this.incompatible = { version: m.version };
+        this.manualRequested = false;
         this.job = { state: 'idle', targetVersion: null, manual: false, progress: 0, error: '', since: this.now() };
         this.log('versione ' + m.version + ' richiede un updater più nuovo');
       } else if (newer(m.version, this.currentVersion())) {
@@ -220,20 +251,25 @@ class UpdateDaemon {
           this.available = m;
           this.log('disponibile RoomCurve ' + m.version);
         }
-        this.job = { ...this.job, state: 'idle', targetVersion: m.version };
+        if (this.failedUpdate && newer(m.version, this.failedUpdate.version)) this.failedUpdate = null;
+        this.job = { state: 'idle', targetVersion: m.version, manual, progress: 0, error: '', since: this.now() };
       } else {
         this.available = null; this.incompatible = null;
+        if (this.failedUpdate && !newer(this.failedUpdate.version, this.currentVersion())) this.failedUpdate = null;
+        this.manualRequested = false;
         this.job = { state: 'idle', targetVersion: null, manual: false, progress: 0, error: '', since: this.now() };
       }
       this.sched.nextCheckAt = this.now() + this.cfg.checkMs;
     } catch (e) {
       this.sched.lastCheckAt = this.now(); this.sched.lastCheckOk = false; this.sched.lastCheckError = e.message; this.sched.failCount++;
       this.sched.nextCheckAt = this.now() + FAIL_DELAYS[Math.min(FAIL_DELAYS.length - 1, this.sched.failCount - 1)];
-      this.job = { state: 'idle', targetVersion: this.available ? this.available.version : null, manual: false, progress: 0, error: '', since: this.now() };
+      this.job = { state: 'idle', targetVersion: this.available ? this.available.version : null, manual: this.manualRequested, progress: 0, error: '', since: this.now() };
       this.log('controllo non riuscito: ' + e.message);
     }
+    if (!this.syncBlockedFailure() && this.job.state === 'checking') {
+      this.job = { state: 'idle', targetVersion: this.available ? this.available.version : null, manual: this.manualRequested, progress: 0, error: '', since: this.now() };
+    }
     this.saveState();
-    if (was === 'checking') this.job.state = 'idle';
   }
 
   async tick() {
@@ -248,7 +284,11 @@ class UpdateDaemon {
       await this.work();
     } catch (e) {
       this.log('errore: ' + (e.stack || e.message));
-      if (!['parking', 'activating', 'trial', 'rolling-back'].includes(this.job.state)) this.job = { ...this.job, state: 'failed', error: e.message };
+      if (!['parking', 'activating', 'trial', 'rolling-back'].includes(this.job.state)) {
+        if (this.available && (this.job.targetVersion === this.available.version || this.job.state !== 'idle')) this.recordFailure(this.available, e.message);
+        else this.job = { ...this.job, state: 'failed', error: e.message };
+        this.saveState();
+      }
     } finally { this.tickBusy = false; }
   }
   /* ---------- prepare, wait for audio, activate ---------- */
@@ -257,15 +297,19 @@ class UpdateDaemon {
       if (this.job.state === 'waiting-audio') this.job = { state: 'idle', targetVersion: null, manual: false, progress: 0, error: '', since: this.now() };
       return;
     }
-    // A failed preparation/rollback is final until the next check or an explicit "Update now".
-    // Retrying every tick would repeatedly park audio after a broken release.
-    if (this.job.state === 'failed') return;
+    // A failed release stays skipped automatically until a newer version or an explicit "Update now".
+    // Retrying it on every check would repeatedly park audio after a broken release.
+    const m = this.available;
     const manual = this.manualRequested;
-    if (!this.prefs.autoUpdate && !manual) {
-      if (!['downloading', 'preparing', 'failed'].includes(this.job.state)) this.job = { state: 'idle', targetVersion: this.available.version, manual: false, progress: 0, error: this.job.state === 'failed' ? this.job.error : '', since: this.now() };
+    if (this.autoBlocked(m) && !manual) {
+      this.syncBlockedFailure();
       this.saveState(); return;
     }
-    const m = this.available;
+    if (this.job.state === 'failed') this.job = { state: 'idle', targetVersion: m.version, manual, progress: 0, error: '', since: this.now() };
+    if (!this.prefs.autoUpdate && !manual) {
+      this.job = { state: 'idle', targetVersion: m.version, manual: false, progress: 0, error: '', since: this.now() };
+      this.saveState(); return;
+    }
     if (this.job.targetVersion !== m.version || this.job.manual !== manual) this.job = { state: 'idle', targetVersion: m.version, manual, progress: 0, error: '', since: this.now() };
     if (!['waiting-audio', 'failed'].includes(this.job.state)) {
       this.job.state = 'downloading'; this.job.progress = 0;
@@ -273,7 +317,7 @@ class UpdateDaemon {
         const id = await this.prepareRelease(m, p => { this.job.state = p >= 1 ? 'preparing' : 'downloading'; });
         this.job.prepared = id;
       } catch (e) {
-        this.job = { ...this.job, state: 'failed', error: e.message };
+        this.recordFailure(m, e.message);
         this.log('preparazione non riuscita: ' + e.message);
         if (this.prefs.autoUpdate && !manual) this.sched.nextCheckAt = Math.min(this.sched.nextCheckAt, this.now() + FAIL_DELAYS[1]);
         this.saveState(); return;
@@ -281,7 +325,7 @@ class UpdateDaemon {
     }
     const id = this.releaseId(m);
     if (!(await this.verifyRelease(id, m)) || this.currentRel() === id) {
-      if (this.currentRel() === id && !newer(m.version, this.currentVersion())) { this.available = null; this.job = { state: 'idle', targetVersion: null, manual: false, progress: 0, error: '', since: this.now() }; this.manualRequested = false; this.saveState(); }
+      if (this.currentRel() === id && !newer(m.version, this.currentVersion())) { this.available = null; this.failedUpdate = null; this.job = { state: 'idle', targetVersion: null, manual: false, progress: 0, error: '', since: this.now() }; this.manualRequested = false; this.saveState(); }
       return;
     }
     // Re-check the preference after a long download: turning automatic updates off cancels an automatic install.
@@ -308,8 +352,8 @@ class UpdateDaemon {
 
   async activate(m, id) {
     const prev = this.currentRel(), prevVersion = this.currentVersion();
-    if (!prev || prev === id) throw new Error('release precedente non trovata');
-    if (!(await this.verifyRelease(prev))) throw new Error('la release installata non supera la verifica; aggiornamento annullato');
+    if (!prev || prev === id) { this.recordFailure(m, 'release precedente non trovata'); this.saveState(); return; }
+    if (!(await this.verifyRelease(prev))) { this.recordFailure(m, 'la release installata non supera la verifica; aggiornamento annullato'); this.saveState(); return; }
     const txn = { schema: 1, token: crypto.randomBytes(12).toString('hex'), phase: 'parking', targetVersion: m.version, targetRelease: id, trialRelease: id, previousRelease: prev, previousVersion: prevVersion, attempts: 0, lastBootId: this.bootIdNow(), createdAt: this.now() };
     this.writeTxn(txn);
     const park = await this.server({ cmd: 'park', token: txn.token }, 8000);
@@ -325,7 +369,7 @@ class UpdateDaemon {
     } catch (e) {
       this.clearTxn();
       await this.resumeServer();
-      this.job = { ...this.job, state: 'failed', error: 'attivazione non riuscita: ' + e.message };
+      this.recordFailure(m, 'attivazione non riuscita: ' + e.message);
       this.saveState(); return;
     }
     await this.restartServer().catch(e => this.log('riavvio: ' + e.message));
@@ -338,6 +382,7 @@ class UpdateDaemon {
   async confirm(txn, m) {
     this.lastResult = { ok: true, from: txn.previousVersion, to: m.version, at: this.now(), error: '' };
     if (this.available && this.available.version === m.version) this.available = null;
+    this.failedUpdate = null;
     this.manualRequested = false;
     this.job = { state: 'idle', targetVersion: null, manual: false, progress: 0, error: '', since: this.now() };
     this.sched.nextCheckAt = this.now() + this.cfg.checkMs;
@@ -376,13 +421,14 @@ class UpdateDaemon {
       this.clearTxn();
       if (back) await this.resumeServer();
       this.lastResult = { ok: false, from: txn.previousVersion, to: m.version, at: this.now(), error: why };
-      this.job = { state: 'failed', targetVersion: m.version, manual: this.manualRequested, progress: 0, error: why, since: this.now() };
+      this.recordFailure(m, why);
       this.sched.nextCheckAt = this.now() + this.cfg.checkMs;
       this.saveState();
     } catch (e) {
       this.log('rollback non riuscito: ' + e.message);
-      this.lastResult = { ok: false, from: txn.previousVersion, to: m.version, at: this.now(), error: why + '; rollback: ' + e.message };
-      this.job = { ...this.job, state: 'failed', error: why + '; rollback: ' + e.message };
+      const error = why + '; rollback: ' + e.message;
+      this.lastResult = { ok: false, from: txn.previousVersion, to: m.version, at: this.now(), error };
+      this.recordFailure(m, error);
       this.saveState();
     }
   }
@@ -402,7 +448,7 @@ class UpdateDaemon {
       this.clearTxn();
       if (ok) await this.resumeServer();
       this.lastResult = { ok: false, from: txn.previousVersion, to: txn.targetVersion, at: this.now(), error: 'aggiornamento interrotto; ripristinata la versione precedente' };
-      this.job = { state: 'failed', targetVersion: txn.targetVersion, manual: false, progress: 0, error: this.lastResult.error, since: this.now() };
+      this.recordFailure({ version: txn.targetVersion }, this.lastResult.error);
       this.sched.nextCheckAt = this.now() + this.cfg.checkMs; this.saveState(); return;
     }
     await this.reconcileTrial(txn);
@@ -424,21 +470,21 @@ class UpdateDaemon {
 
   setAuto(on) {
     this.prefs.autoUpdate = !!on; this.savePrefs();
-    if (on) { this.sched.nextCheckAt = this.now(); this.job.error = ''; if (this.job.state === 'failed') this.job.state = 'idle'; }
-    else if (!this.manualRequested) { this.manualRequested = false; }
+    if (on) this.sched.nextCheckAt = this.now();
+    else if (!this.manualRequested) this.manualRequested = false;
     this.savePrefs();
   }
   requestInstall() {
     if (!this.available) return { ok: false, error: 'nessun aggiornamento disponibile' };
     if (this.currentRel() === this.releaseId(this.available)) return { ok: false, error: 'aggiornamento già installato' };
     this.manualRequested = true;
-    if (this.job.state === 'failed') { this.job.state = 'idle'; this.job.error = ''; }
+    if (this.job.state === 'failed') this.job = { state: 'idle', targetVersion: this.available.version, manual: true, progress: 0, error: '', since: this.now() };
     return { ok: true };
   }
   cancel() {
     if (['parking', 'activating', 'trial', 'rolling-back'].includes(this.job.state)) return { ok: false, error: 'l\'aggiornamento è già in corso' };
     this.manualRequested = false;
-    if (!this.prefs.autoUpdate) this.job = { state: 'idle', targetVersion: this.available ? this.available.version : null, manual: false, progress: 0, error: '', since: this.now() };
+    if (!this.syncBlockedFailure() && !this.prefs.autoUpdate) this.job = { state: 'idle', targetVersion: this.available ? this.available.version : null, manual: false, progress: 0, error: '', since: this.now() };
     return { ok: true };
   }
   publicStatus() {
@@ -450,7 +496,7 @@ class UpdateDaemon {
       nextCheckAt: this.sched.nextCheckAt || 0,
       update: this.available && newer(this.available.version, cur) ? { version: this.available.version, releaseUrl: this.available.releaseUrl || '', size: this.available.asset.size } : null,
       incompatible: this.incompatible || null,
-      job: { state: this.job.state || 'idle', targetVersion: this.job.targetVersion || null, manual: !!this.manualRequested, progress: this.job.progress || 0, error: this.job.error || '', waitingFor: this.job.waitingFor || '', idleForMinutes: Math.floor((this.job.idleForMs || 0) / 60000), idleRemainingMinutes: Math.ceil((this.job.idleRemainingMs || 0) / 60000), updatedAt: this.job.since || 0 },
+      job: { state: this.job.state || 'idle', targetVersion: this.job.targetVersion || null, manual: !!this.manualRequested, autoSkipped: !!(this.available && this.autoBlocked(this.available) && !this.manualRequested), progress: this.job.progress || 0, error: this.job.error || '', waitingFor: this.job.waitingFor || '', idleForMinutes: Math.floor((this.job.idleForMs || 0) / 60000), idleRemainingMinutes: Math.ceil((this.job.idleRemainingMs || 0) / 60000), updatedAt: this.job.since || 0 },
       lastResult: this.lastResult
     };
   }

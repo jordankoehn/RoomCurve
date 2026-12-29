@@ -75,8 +75,7 @@ async function setup(version) {
   fs.writeFileSync(policy, JSON.stringify({ source: 'release', autoUpdate: true }));
   const serverSocket = path.join(dir, 'server.sock'), updaterSocket = path.join(dir, 'updater.sock');
   const fake = new FakeServer(serverSocket, '1.0.0', state); fake.installDir = install; await fake.listen();
-  const released = makeArchive(version);
-  let manifest;
+  let manifest, released;
   const httpSrv = http.createServer((req, res) => {
     if (req.url === '/manifest.json') { res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(manifest)); }
     else if (req.url === '/runtime.tar.gz') { res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Content-Length': released.archive.length }); res.end(released.archive); }
@@ -84,14 +83,19 @@ async function setup(version) {
   });
   await new Promise(r => httpSrv.listen(0, '127.0.0.1', r));
   const base = 'http://127.0.0.1:' + httpSrv.address().port;
-  const unsigned = { schema: 1, minUpdater: 1, version, tag: 'v' + version, releaseUrl: 'https://example.invalid/release', publishedAt: new Date().toISOString(), asset: { name: 'RoomCurve-OS-runtime.tar.gz', url: base + '/runtime.tar.gz', sha256: crypto.createHash('sha256').update(released.archive).digest('hex'), size: released.archive.length }, files: released.files };
-  manifest = { ...unsigned, signature: crypto.sign(null, Buffer.from(canonical(unsigned)), key.priv).toString('base64') };
+  function publish(version) {
+    released = makeArchive(version);
+    const unsigned = { schema: 1, minUpdater: 1, version, tag: 'v' + version, releaseUrl: 'https://example.invalid/release', publishedAt: new Date().toISOString(), asset: { name: 'RoomCurve-OS-runtime.tar.gz', url: base + '/runtime.tar.gz', sha256: crypto.createHash('sha256').update(released.archive).digest('hex'), size: released.archive.length }, files: released.files };
+    manifest = { ...unsigned, signature: crypto.sign(null, Buffer.from(canonical(unsigned)), key.priv).toString('base64') };
+    return manifest;
+  }
+  publish(version);
   const daemon = new U.UpdateDaemon({
     cfg: { stateDir: state, installDir: install, socketPath: updaterSocket, publicKeyPath: pubFile, manifestUrl: base + '/manifest.json', serverSocket, policyFile: policy, allowHttp: true, initialDelayMs: 0, checkMs: 60 * 60 * 1000, tickMs: 50, healthTimeoutMs: 500, trialStableMs: 100, autoIdleMs: 30 * 60 * 1000, manualIdleMs: 100, log: line => { if (process.env.DEBUG_UPDATE) console.error(line); } },
     restartServer: () => fake.restart(),
     bootId: 'boot-1'
   });
-  return { dir, install, state, pubFile, policy, fake, daemon, httpSrv, updaterSocket, released, manifest, key };
+  return { dir, install, state, pubFile, policy, fake, daemon, httpSrv, updaterSocket, publish, key };
 }
 async function cleanup(env) { try { await env.daemon.stop(); } catch (e) {} try { await new Promise(r => env.fake.srv.close(r)); } catch (e) {} try { await new Promise(r => env.httpSrv.close(r)); } catch (e) {} fs.rmSync(env.dir, { recursive: true, force: true }); }
 
@@ -127,7 +131,8 @@ async function cleanup(env) { try { await env.daemon.stop(); } catch (e) {} try 
     } finally { await cleanup(e); }
   }
 
-  // A new release that does not start is rolled back without losing the previous one.
+  // A new release that does not start is rolled back and remembered. It is not retried by
+  // checks, timer ticks, toggling automatic updates or a daemon restart. "Update now" retries it.
   {
     const e = await setup('2.0.0'); e.fake.broken.add('2.0.0');
     try {
@@ -138,9 +143,71 @@ async function cleanup(env) { try { await env.daemon.stop(); } catch (e) {} try 
       assert.equal(e.daemon.publicStatus().lastResult.ok, false);
       assert.ok(e.daemon.publicStatus().update && e.daemon.publicStatus().update.version === '2.0.0', 'offer remains after rollback');
       assert.equal(e.daemon.readTxn(), null);
-      const parks = e.fake.parks;
+      assert.equal(e.daemon.manualRequested, false, 'a failed automatic install does not leave a manual request');
+      assert.equal(e.daemon.publicStatus().job.manual, false);
+      assert.equal(e.daemon.publicStatus().job.autoSkipped, true);
+      let parks = e.fake.parks;
       await e.daemon.tick(); await sleep(150);
       assert.equal(e.fake.parks, parks, 'a failed release is not retried on every timer tick');
+
+      await e.daemon.checkNow(); await e.daemon.tick();
+      assert.equal(e.fake.parks, parks, 'the next scheduled check does not retry the failed version');
+      assert.equal(e.daemon.publicStatus().job.state, 'failed');
+      assert.equal(e.daemon.publicStatus().job.autoSkipped, true);
+
+      e.daemon.setAuto(false); e.daemon.setAuto(true);
+      await e.daemon.tick();
+      assert.equal(e.fake.parks, parks, 'toggling automatic updates does not retry the failed version');
+
+      await e.daemon.stop();
+      const d2 = new U.UpdateDaemon({
+        cfg: { ...e.daemon.cfg }, restartServer: () => e.fake.restart(), bootId: 'boot-restart'
+      });
+      assert.equal(d2.publicStatus().job.state, 'failed', 'the skipped failure survives a restart');
+      assert.equal(d2.publicStatus().job.autoSkipped, true);
+      await d2.tick();
+      assert.equal(e.fake.parks, parks, 'a restarted daemon does not retry the failed version');
+
+      // "Update now" retries with the short manual idle gate, but a failed manual attempt
+      // must clear the manual request again and stay skipped for automatic updates.
+      e.fake.idleSince = Date.now() - 1000; // enough for manual (100 ms), far below automatic (30 min)
+      assert.equal(d2.requestInstall().ok, true);
+      assert.equal(d2.publicStatus().job.manual, true);
+      await d2.tick();
+      assert.equal(e.fake.parks, parks + 1, 'explicit Update now retries the failed version');
+      assert.equal(d2.publicStatus().job.state, 'failed');
+      assert.equal(d2.manualRequested, false, 'failed manual attempt clears manualRequested');
+      assert.equal(d2.publicStatus().job.manual, false);
+      assert.equal(d2.publicStatus().job.autoSkipped, true);
+
+      e.fake.broken.delete('2.0.0');
+      e.fake.idleSince = Date.now() - 1000;
+      parks = e.fake.parks;
+      assert.equal(d2.requestInstall().ok, true);
+      await d2.tick();
+      assert.equal(d2.currentVersion(), '2.0.0', 'explicit Update now installs a working version');
+      assert.equal(d2.failedUpdate, null);
+      assert.equal(d2.manualRequested, false);
+      assert.equal(e.fake.parks, parks + 1);
+      assert.equal(d2.publicStatus().job.autoSkipped, false);
+    } finally { await cleanup(e); }
+  }
+
+  // A newer release is automatically eligible after an older one failed.
+  {
+    const e = await setup('2.0.0'); e.fake.broken.add('2.0.0');
+    try {
+      await e.daemon.start();
+      await waitFor(() => e.daemon.publicStatus().job.state === 'failed' && e.daemon.publicStatus().lastResult, 12000, 'first rollback');
+      assert.equal(e.daemon.publicStatus().job.autoSkipped, true);
+      e.publish('2.1.0');
+      e.fake.idleSince = Date.now() - 31 * 60 * 1000;
+      await e.daemon.checkNow();
+      assert.equal(e.daemon.failedUpdate, null, 'a newer version clears the failed-version record');
+      await e.daemon.tick();
+      await waitFor(() => e.daemon.currentVersion() === '2.1.0', 12000, 'newer version installs');
+      assert.equal(e.daemon.publicStatus().update, null);
+      assert.equal(e.daemon.publicStatus().job.autoSkipped, false);
     } finally { await cleanup(e); }
   }
 
