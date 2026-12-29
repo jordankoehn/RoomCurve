@@ -188,6 +188,30 @@ jobs:
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: |
           set -e
-          mkdir fisso; sudo mv "out/RoomCurve-OS-${{ matrix.k }}.img.xz" "fisso/RoomCurve-OS-${{ matrix.nome }}.img.xz"; sudo chown -R "$USER" fisso
+          mkdir fisso; sudo cp "out/RoomCurve-OS-${{ matrix.k }}.img.xz" "fisso/RoomCurve-OS-${{ matrix.nome }}.img.xz"; sudo chown -R "$USER" fisso
           cd fisso; sha256sum "RoomCurve-OS-${{ matrix.nome }}.img.xz" > "RoomCurve-OS-${{ matrix.nome }}.img.xz.sha256"; ls -l; cat ./*.sha256
+          gh release upload "$TAG" ./* --clobber
+      - name: Prova installatore RoomCurve OS (solo PC amd64)
+        if: matrix.k == 'amd64'
+        run: python3 ansible/image/installer/test-installer-unit
+      - name: Costruisci e prova l'installatore RoomCurve OS per PC
+        if: matrix.k == 'amd64'
+        run: |
+          set -e
+          rm -f out/RoomCurve-OS-amd64.img
+          sudo bash ansible/image/build-installer.sh amd64 "$PWD/out/RoomCurve-OS-amd64.img.xz" "$PWD/out"
+          sudo python3 ansible/image/test-installer.py "$PWD/out/RoomCurve-OS-PC-Installer.img"
+      - name: Aggiungi l'installatore alla release
+        if: matrix.k == 'amd64'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: |
+          set -e
+          mkdir -p fisso-installer
+          sudo mv out/RoomCurve-OS-PC-Installer.img.xz fisso-installer/
+          sudo chown -R "$USER" fisso-installer
+          cd fisso-installer
+          sha256sum RoomCurve-OS-PC-Installer.img.xz > RoomCurve-OS-PC-Installer.img.xz.sha256
+          ls -l; cat ./*.sha256
           gh release upload "$TAG" ./* --clobber

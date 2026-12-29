@@ -9,15 +9,80 @@ board or mini PC.
 
 ## Ready-to-flash image
 
-**Experimental.** Every release has two images,
+**Experimental.** Every release has three images,
 free to download without an account.
 
 - **PC, 64-bit**: [RoomCurve-OS-PC.img.xz](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-PC.img.xz) ([checksum](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-PC.img.xz.sha256))
+- **PC installer image**: [RoomCurve-OS-PC-Installer.img.xz](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-PC-Installer.img.xz) ([checksum](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-PC-Installer.img.xz.sha256))
 - **Raspberry Pi, 64-bit**: [RoomCurve-OS-RaspberryPi.img.xz](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-RaspberryPi.img.xz) ([checksum](https://github.com/orlandinialle12/RoomCurve/releases/latest/download/RoomCurve-OS-RaspberryPi.img.xz.sha256))
+
+The PC direct image is written to the disk that will run RoomCurve. The PC
+installer image is written to a USB drive instead: it boots on the PC, lets
+you choose the target disk, and installs RoomCurve OS there. The installer
+partition can be customized before boot just like the direct image, and adds
+`roomcurve-installer.txt` for unattended target selection. See
+[PC installer image](#pc-installer-image) below.
 
 Other SBCs supported by Armbian (Orange Pi, Radxa/Rockchip, ODROID, Banana Pi)
 can be built locally with the `armbian` image target; they are not published
 as release images yet. See [image/DEVELOPERS.md](image/DEVELOPERS.md).
+
+### PC installer image
+
+**Experimental.** The installer is currently published for amd64 PCs only. It
+can be booted in UEFI or legacy BIOS mode. Its installer application is not
+x86-specific, but arm64 PC images are not built or tested yet.
+
+1. Write `RoomCurve-OS-PC-Installer.img.xz` to a USB drive with Raspberry Pi
+   Imager (*Use custom*), balenaEtcher, or `dd`, exactly as for the direct
+   image below. **Everything on the USB drive is erased.**
+2. Before booting it, open the FAT partition labeled **ROOMCURVE** on the USB
+   drive. Edit the same files as for a direct image (`roomcurve.txt`,
+   `roomcurve-wifi.txt`, `all.yml`, `all.yml.example`) plus
+   `roomcurve-installer.txt`. These settings are copied to the target during
+   installation. The installer's `README.txt` explains the options.
+3. Boot the PC from the USB drive. The installer shows the available whole
+   disks, their capacities, models, stable identifiers, and why unavailable
+   disks (including the installer USB) cannot be selected. Choose a disk and
+   type `ERASE` to confirm. The installer writes the embedded RoomCurve OS
+   image, verifies it by reading it back, copies the settings to the target's
+   own `ROOMCURVE` setup partition, and powers off. Remove the USB drive and
+   boot the target.
+4. The target still has a setup partition after installation, so it can be
+   customized before its first boot in the usual way. On first boot the
+   settings are applied, the setup partition is removed, and the root
+   filesystem expands to use the whole target disk. The installer's
+   `roomcurve-installer.txt` and completion marker are not copied to the
+   target.
+
+To install without choosing on screen, set **one** option in
+`roomcurve-installer.txt` (leave the other empty):
+
+- `ROOMCURVE_INSTALL_DISK=/dev/disk/by-id/...`: the stable identifier of the
+  target shown by the installer (a path under `/dev/disk/by-id/` or
+  `/dev/disk/by-path/`). Plain kernel names such as `/dev/sda` are refused
+  because they can change when other disks are attached.
+- `ROOMCURVE_INSTALL_DISK_SIZE=128gb` (**RISKY**): choose the closest eligible
+  disk by capacity. Capacities are decimal GB/TB, as on drive labels. The
+  tolerance is ±2 GB for requested sizes of 8 GB or less, ±4 GB above 8 GB and
+  below 128 GB, and ±16 GB from 128 GB upward. The closest match within the tolerance wins; no
+  match, or two equally close disks, stops without writing anything. Another
+  disk of a similar size can be erased, so prefer the stable identifier when
+  possible.
+
+Automatic installation shows the selected disk and waits through a 10-second
+cancellable countdown before erasing it. A valid, verified installation writes
+`.roomcurve-installer-done` on the installer USB and powers off; automatic
+installation will not run again with that USB until the file is deleted.
+Failed or ambiguous automatic installations do not write the marker and never
+retry automatically. Disks that are mounted or used by swap, LVM, RAID, or
+device-mapper are never selected.
+
+The installer embeds a complete copy of the normal RoomCurve OS image from the
+same release; it does not need network access during installation. For the
+direct-image steps, boot tests, and development commands, continue below.
+
+### Direct-flash images
 
 1. Write the image to an 8 GB or larger USB stick (PC) or SD card (Raspberry Pi) with Raspberry Pi Imager
    (*Use custom*), balenaEtcher, or `dd`. **Everything on that stick or card is erased.**
@@ -83,7 +148,10 @@ as release images yet. See [image/DEVELOPERS.md](image/DEVELOPERS.md).
 hardware: USB boot, first-boot setup (hostname, root expansion, setup-partition removal), Ethernet and Wi-Fi, SSH
 disabled without a key, Bluetooth/AirPlay/Spotify receivers, and audio output with CamillaDSP correction all work.
 The PC image also starts in a virtual machine (UEFI and BIOS, also with 512 MB of memory), the Raspberry Pi image
-reaches first boot on an emulated ARM machine with a generic kernel, and simulated-room measurement works. **What has
+reaches first boot on an emulated ARM machine with a generic kernel, and simulated-room measurement works.
+The amd64 installer image has been tested in QEMU in UEFI and BIOS mode: manual selection, automatic selection by
+stable disk identifier and by size with decoy disks, refusal of equal size matches, completion-marker protection,
+and first boot of the installed target; it has not yet been tested on physical PC hardware. **What has
 not:** a real measurement microphone, a real Raspberry Pi, listening; 5.1 needs a USB sound card with at least 6
 outputs that works without its own driver.
 

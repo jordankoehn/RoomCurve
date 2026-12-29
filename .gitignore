@@ -1,5 +1,5 @@
 node_modules/
-installer/
+/installer/
 engine/bin/
 engine/obj/
 build-log.txt

@@ -17,6 +17,7 @@
     "test:os": "node test/roomcurve-os.js",
     "test:os-update": "node test/os-update.js",
     "build:os-update": "node build/build-os-update.js",
+    "test:installer": "python3 ansible/image/installer/test-installer-unit",
     "build": "electron-builder --win nsis",
     "build:linux": "electron-builder --linux AppImage deb rpm",
     "build:mac": "electron-builder --mac dmg"

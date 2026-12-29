@@ -561,20 +561,63 @@ def copy_setup_files(config_dir):
                 log('could not copy setup file %s: %s' % (name, e))
 
 
+def setup_device_on_root_disk():
+    """Return the ROOMCURVE partition on the disk holding /, or ''.
+
+    Never search by label across all disks: an installer USB or another
+    RoomCurve disk may be attached and also carry a ROOMCURVE partition.
+    """
+    cp = run(['findmnt', '-n', '-o', 'SOURCE', '/'], capture=True, quiet=True)
+    source = cp.stdout.strip().split('\n')[0].split('[', 1)[0] if cp.returncode == 0 else ''
+    if not source.startswith('/dev/'):
+        return ''
+    cp = run(['lsblk', '-n', '-o', 'PKNAME', source], capture=True, quiet=True)
+    parent = cp.stdout.strip().split('\n')[0] if cp.returncode == 0 else ''
+    if not parent:
+        return ''
+    disk = parent if parent.startswith('/dev/') else '/dev/' + parent
+    cp = run(['lsblk', '-J', '-b', '-o', 'NAME,KNAME,PATH,PKNAME,LABEL,FSTYPE,TYPE', disk],
+             capture=True, quiet=True)
+    if cp.returncode != 0:
+        return ''
+    try:
+        devices = json.loads(cp.stdout).get('blockdevices', [])
+    except (ValueError, AttributeError):
+        return ''
+
+    def walk(node):
+        """Yield a disk node and all nested partition nodes."""
+        yield node
+        for child in node.get('children') or []:
+            yield from walk(child)
+
+    matches = []
+    for root in devices:
+        for node in walk(root):
+            if (node.get('type') == 'part' and node.get('label') == SETUP_LABEL
+                    and node.get('fstype') in ('vfat', 'msdos')):
+                path = node.get('path') or ('/dev/' + (node.get('kname') or node.get('name', '')))
+                matches.append(path)
+    if len(matches) != 1:
+        if matches:
+            log('multiple ' + SETUP_LABEL + ' setup partitions on root disk; refusing to guess')
+        return ''
+    return matches[0]
+
+
 def find_and_mount_setup():
     if CONFIG_DIR_OVERRIDE:
         return CONFIG_DIR_OVERRIDE, None, None
     if NO_SYSTEM:
         return None, None, None
-    dev = None
+    dev = ''
     for _ in range(20):
-        cp = run(['blkid', '-L', SETUP_LABEL], capture=True, quiet=True)
-        if cp.returncode == 0 and cp.stdout.strip():
-            dev = cp.stdout.strip().split()[0]
+        dev = setup_device_on_root_disk()
+        if dev:
             break
         time.sleep(0.25)
     if not dev:
-        log('setup partition labelled ' + SETUP_LABEL + ' not found')
+        log('setup partition labelled ' + SETUP_LABEL + ' not found on the root disk')
         return None, None, None
     mnt = tempfile.mkdtemp(prefix='roomcurve-setup.')
     cp = run(['mount', '-t', 'vfat', '-o', 'ro', dev, mnt], capture=True)
