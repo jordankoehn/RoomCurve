@@ -21,10 +21,50 @@ machines:
 - `ansible/image/test-boot-rpi.sh IMAGE` is the Raspberry Pi wrapper around
   `test-boot-armbian.sh`, passing the FAT boot partition (`p1`) and ext4 root
   partition (`p2`) layout.
+- `ansible/image/build-installer.sh amd64 PAYLOAD.img.xz OUT_DIR` wraps an
+  already-built amd64 image as a bootable PC installer and writes
+  `out/RoomCurve-OS-PC-Installer.img`, `.img.xz` and `.img.xz.sha256`.
+- `ansible/image/test-installer.py INSTALLER.img` boots the installer in QEMU
+  with installer, target and decoy disks, checks manual and automatic installs,
+  boots the installed target, and verifies first-boot customization.
 
 The build and boot tests need root privileges (loop devices, mounts,
 `systemd-nspawn`, `qemu-nbd`, and `/dev/kvm` for the x86 test). Run them with
 `sudo` from the repository root.
+
+## PC installer image
+
+The installer is built from the normal amd64 image. That image is used as the
+live installer environment (with RoomCurve's first-boot, grow, server login,
+receiver and getty services disabled), and the same image compressed as
+`.img.xz` is embedded in a read-only `RC-PAYLOAD` partition. The trailing FAT
+`ROOMCURVE` partition holds the usual setup files and `roomcurve-installer.txt`.
+The installer app lives in `ansible/image/installer/` and only uses Python's
+standard library.
+
+```bash
+sudo bash ansible/image/build.sh amd64 "$PWD/out"
+sudo bash ansible/image/build-installer.sh amd64 "$PWD/out/RoomCurve-OS-amd64.img.xz" "$PWD/out"
+sudo python3 ansible/image/test-installer.py "$PWD/out/RoomCurve-OS-PC-Installer.img"
+python3 ansible/image/installer/test-installer-unit
+```
+
+The unit tests are fast and need no root. They cover config parsing, the
+decimal size rules (±2 GB at 8 GB or less, ±4 GB above 8 GB and below 128 GB,
+±16 GB at 128 GB and above), closest-match selection, ties, and exclusion of
+the installer disk and in-use disks. `test-installer.py` defaults to all end-to-end scenarios and
+accepts a subset after the image path: `uefi-boot`, `bios-boot`, `manual`,
+`size`, `disk`, `tie`, `marker`. It uses sparse target images under
+`/var/tmp`; set `ROOMCURVE_TEST_KEEP=1` to keep the QEMU logs and images after
+a run.
+
+`build-installer.sh` currently accepts only `amd64`; it needs the normal raw
+image plus compressed payload space (about 9 GB transiently) and the QEMU
+packages listed below for the tests. `test-installer.py` uses OVMF for UEFI,
+the default QEMU BIOS for legacy boot, virtio-blk for target disks, and
+USB storage for the installer drive. In GitHub Actions the amd64 installer is
+built from the same payload as the direct PC image, tested, and only then
+uploaded to the release as `RoomCurve-OS-PC-Installer.img.xz`.
 
 ## Approximate times
 

@@ -1,0 +1,28 @@
+# RoomCurve OS installer settings. Read once when the installer boots.
+# Leave both values empty to choose the target disk manually on screen.
+#
+# Set only ONE of the two options below. If both are filled in, or a value is
+# invalid, the installer stops and no disk is written.
+#
+# The installer drive itself, disks that are too small, read-only disks and
+# disks mounted or used by LVM/RAID/encryption are never selected automatically.
+
+# Pre-select the target disk by its stable identifier. Put the identifier
+# shown in the installer's "Stable identifier" column after the equals sign.
+# Example:
+#   /dev/disk/by-id/ata-EXAMPLE_SERIAL
+# Stable names survive reboots and changes to which other disks are connected.
+# Plain kernel names such as /dev/sda are NOT accepted for automatic install.
+ROOMCURVE_INSTALL_DISK=
+
+# RISKY: select the target disk by approximate capacity instead. This erases
+# the closest eligible disk of that size. Another disk of a similar size could
+# be chosen by mistake. Capacities are decimal GB/TB, as printed on drive
+# labels. Examples: 8gb, 64gb, 128gb, 500gb, 1tb, 2tb.
+#
+# The allowed difference between the requested and actual capacity is:
+#   requested size 8gb or less: +/- 2gb
+#   requested size above 8gb and below 128gb: +/- 4gb
+#   requested size 128gb or more: +/- 16gb
+# The closest match wins. If two disks are equally close, nothing is written.
+ROOMCURVE_INSTALL_DISK_SIZE=

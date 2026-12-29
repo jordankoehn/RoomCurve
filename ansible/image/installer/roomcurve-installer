@@ -1,0 +1,12 @@
+#!/usr/bin/python3
+import sys
+sys.path.insert(0, '/usr/lib/roomcurve-installer')
+from roomcurve_installer.ui import main
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except EOFError:
+        sys.exit(1)
+    except KeyboardInterrupt:
+        sys.exit(130)

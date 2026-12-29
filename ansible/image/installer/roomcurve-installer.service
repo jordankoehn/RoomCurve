@@ -1,0 +1,20 @@
+[Unit]
+Description=RoomCurve OS installer
+After=local-fs.target systemd-udev-settle.service
+Before=getty@tty1.service serial-getty@ttyS0.service
+Conflicts=getty@tty1.service serial-getty@ttyS0.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/roomcurve-installer
+StandardInput=tty
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/console
+TTYReset=no
+TTYVHangup=no
+Restart=no
+TimeoutStartSec=0
+
+[Install]
+WantedBy=multi-user.target

@@ -6,6 +6,7 @@ IMG=$(realpath "${1:?usage: check-image.sh IMAGE [KIND]}")
 KIND=${2:-}
 ROOT_MNT=
 SETUP_MNT=
+ESP_MNT=
 LOOP=
 fail() {
   echo "check-image: FAIL: $*" >&2
@@ -14,8 +15,10 @@ fail() {
 cleanup() {
   [ -n "$ROOT_MNT" ] && mountpoint -q "$ROOT_MNT" && umount "$ROOT_MNT" || true
   [ -n "$SETUP_MNT" ] && mountpoint -q "$SETUP_MNT" && umount "$SETUP_MNT" || true
+  [ -n "$ESP_MNT" ] && mountpoint -q "$ESP_MNT" && umount "$ESP_MNT" || true
   [ -n "$ROOT_MNT" ] && rmdir "$ROOT_MNT" 2>/dev/null || true
   [ -n "$SETUP_MNT" ] && rmdir "$SETUP_MNT" 2>/dev/null || true
+  [ -n "$ESP_MNT" ] && rmdir "$ESP_MNT" 2>/dev/null || true
   [ -n "$LOOP" ] && losetup -d "$LOOP" 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -25,12 +28,16 @@ udevadm settle --timeout=5 || true
 
 ROOT_DEV=
 SETUP_DEV=
+ESP_DEV=
 for p in "$LOOP"p*; do
   [ -b "$p" ] || continue
   fstype=$(blkid -s TYPE -o value "$p" 2>/dev/null || true)
   label=$(blkid -s LABEL -o value "$p" 2>/dev/null || true)
   if [ "$fstype" = ext4 ] && [ -z "$ROOT_DEV" ]; then ROOT_DEV=$p; fi
   if [ "$label" = ROOMCURVE ]; then SETUP_DEV=$p; fi
+  if [ "$KIND" = amd64 ] && [ "$fstype" = vfat ] && [ "$label" != ROOMCURVE ]; then
+    ESP_DEV=$p
+  fi
 done
 [ -n "$ROOT_DEV" ] || fail "ext4 root partition not found"
 [ -n "$SETUP_DEV" ] || fail "FAT ROOMCURVE setup partition not found"
@@ -39,6 +46,11 @@ ROOT_MNT=$(mktemp -d)
 SETUP_MNT=$(mktemp -d)
 mount -o ro "$ROOT_DEV" "$ROOT_MNT"
 mount -o ro "$SETUP_DEV" "$SETUP_MNT"
+if [ "$KIND" = amd64 ]; then
+  [ -n "$ESP_DEV" ] || fail "FAT EFI System Partition not found"
+  ESP_MNT=$(mktemp -d)
+  mount -o ro "$ESP_DEV" "$ESP_MNT"
+fi
 
 for f in roomcurve.txt roomcurve-wifi.txt all.yml all.yml.example README.txt; do
   [ -s "$SETUP_MNT/$f" ] || fail "setup partition is missing $f"
@@ -85,6 +97,32 @@ done
 
 passwords=$(awk -F: '$2 ~ /^\$/ {print $1}' "$ROOT_MNT/etc/shadow")
 [ -z "$passwords" ] || fail "password hashes remain for: $passwords"
+
+# The APT lists are removed from the image; their directory timestamp must not
+# look like a fresh cache update or Ansible with cache_valid_time skips update.
+[ ! -e "$ROOT_MNT/var/lib/apt/periodic/update-success-stamp" ] ||
+  fail "APT update-success-stamp survives in the image"
+[ "$(stat -c %Y "$ROOT_MNT/var/lib/apt/lists")" -le 1 ] ||
+  fail "APT lists directory still looks freshly updated"
+
+if [ "$KIND" = amd64 ]; then
+  grep -Eq '^GRUB_CMDLINE_LINUX=".*console=tty0"$' "$ROOT_MNT/etc/default/grub" ||
+    fail "GRUB kernel command line does not make VGA console primary"
+  # Boot configuration must reference the UUIDs actually stored in this image.
+  root_uuid=$(blkid -c /dev/null -s UUID -o value "$ROOT_DEV")
+  root_partuuid=$(blkid -c /dev/null -s PARTUUID -o value "$ROOT_DEV")
+  esp_partuuid=$(blkid -c /dev/null -s PARTUUID -o value "$ESP_DEV")
+  grep -q -- "--fs-uuid.*$root_uuid" "$ROOT_MNT/boot/grub/grub.cfg" ||
+    fail "GRUB root filesystem UUID does not match the image"
+  grep -q "root=PARTUUID=$root_partuuid" "$ROOT_MNT/boot/grub/grub.cfg" ||
+    fail "GRUB root PARTUUID does not match the image"
+  grep -q "search.fs_uuid $root_uuid " "$ESP_MNT/EFI/debian/grub.cfg" ||
+    fail "EFI GRUB root filesystem UUID does not match the image"
+  grep -q "PARTUUID=$root_partuuid " "$ROOT_MNT/etc/fstab" ||
+    fail "fstab root PARTUUID does not match the image"
+  grep -q "PARTUUID=$esp_partuuid " "$ROOT_MNT/etc/fstab" ||
+    fail "fstab ESP PARTUUID does not match the image"
+fi
 
 if [ "$KIND" = armbian ]; then
   for unit in armbian-firstrun.service armbian-resize-filesystem.service; do

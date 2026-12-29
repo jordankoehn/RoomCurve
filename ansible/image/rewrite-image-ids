@@ -1,0 +1,103 @@
+#!/usr/bin/env python3
+"""Rewrite boot and mount configuration after changing image UUIDs.
+
+The RoomCurve OS images are derived from fixed base images and copied onto
+installer payloads, so two images can otherwise share the same filesystem
+UUID and PARTUUID. GRUB and the kernel would then be free to pick the wrong
+root partition when both an installer USB and an installed disk are connected.
+This helper updates fstab, GRUB, and bootloader configuration files to match
+freshly generated UUIDs; the caller rewrites the filesystem and partition
+table on the block device itself after unmounting.
+"""
+import argparse
+import os
+import sys
+
+MAX_CONFIG_SIZE = 1024 * 1024
+
+
+def replace_file(path, replacements):
+    """Replace all old UUID values in one regular configuration file."""
+    try:
+        if (os.path.islink(path) or not os.path.isfile(path) or
+                os.path.getsize(path) > MAX_CONFIG_SIZE):
+            return False
+    except OSError:
+        return False
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError:
+        return False
+    original = data
+    for old, new in replacements:
+        if not old or not new:
+            continue
+        for old_bytes, new_bytes in (
+                (old.lower().encode(), new.lower().encode()),
+                (old.upper().encode(), new.upper().encode())):
+            if old_bytes in data:
+                data = data.replace(old_bytes, new_bytes)
+    if data == original:
+        return False
+    try:
+        with open(path, 'wb') as f:
+            f.write(data)
+    except OSError as e:
+        raise SystemExit(f'cannot update {path}: {e}')
+    print(f'updated identity in {path}')
+    return True
+
+
+def iter_config_files(root):
+    """Yield likely small text config files under /etc and boot menus."""
+    etc = os.path.join(root, 'etc')
+    for directory, _, names in os.walk(etc):
+        for name in names:
+            yield os.path.join(directory, name)
+    for rel in (
+            'boot/grub/grub.cfg',
+            'boot/grub/grubenv',
+            'boot/efi/EFI/debian/grub.cfg',
+            'boot/efi/EFI/BOOT/grub.cfg',
+            'boot/firmware/cmdline.txt',
+            'boot/firmware/fstab',
+            'boot/cmdline.txt',
+            'boot/fstab',
+            'boot/armbianEnv.txt'):
+        yield os.path.join(root, rel)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('root', help='mounted image root filesystem')
+    parser.add_argument('--old-fs-uuid', required=True)
+    parser.add_argument('--new-fs-uuid', required=True)
+    parser.add_argument('--old-root-partuuid', required=True)
+    parser.add_argument('--new-root-partuuid', required=True)
+    parser.add_argument('--old-esp-partuuid')
+    parser.add_argument('--new-esp-partuuid')
+    args = parser.parse_args(argv)
+    replacements = [
+        (args.old_fs_uuid, args.new_fs_uuid),
+        (args.old_root_partuuid, args.new_root_partuuid),
+    ]
+    if args.old_esp_partuuid and args.new_esp_partuuid:
+        replacements.append((args.old_esp_partuuid, args.new_esp_partuuid))
+    changed = 0
+    seen = set()
+    for path in iter_config_files(args.root):
+        real = os.path.realpath(path)
+        if real in seen:
+            continue
+        seen.add(real)
+        if replace_file(path, replacements):
+            changed += 1
+    if not changed:
+        print('no configuration file referenced the old image UUIDs', file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

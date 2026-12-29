@@ -311,6 +311,51 @@ EOF
   in_ 'systemctl enable roomcurve-firstboot roomcurve-grow avahi-daemon'
 }
 
+configure_boot_console() {
+  # The cloud base image lists console=ttyS0 last, so /dev/console (where the
+  # installer runs) points at the serial port instead of the VGA console.
+  [ "$KIND" = amd64 ] || return 0
+  [ -f "$R/etc/default/grub" ] || return 0
+  python3 - "$R" <<'PY'
+import os, re, sys
+
+root = sys.argv[1]
+# Update /etc/default/grub so future update-grub runs keep the order.
+default = os.path.join(root, 'etc/default/grub')
+with open(default, encoding='utf-8') as f:
+    text = f.read()
+
+def fix_default(match):
+    key, value = match.group(1), match.group(2).split()
+    value = [arg for arg in value if arg != 'console=tty0'] + ['console=tty0']
+    return f'{key}="{" ".join(value)}"'
+
+text, count = re.subn(r'^(GRUB_CMDLINE_LINUX)="([^"]*)"', fix_default,
+                      text, count=1, flags=re.M)
+if not count:
+    raise SystemExit('GRUB_CMDLINE_LINUX not found in /etc/default/grub')
+with open(default, 'w', encoding='utf-8') as f:
+    f.write(text)
+
+# Also patch the generated grub.cfg directly; update-grub cannot probe the
+# root device reliably inside the build container.
+grub_cfg = os.path.join(root, 'boot/grub/grub.cfg')
+if os.path.exists(grub_cfg):
+    with open(grub_cfg, encoding='utf-8') as f:
+        lines = f.readlines()
+    fixed = []
+    for line in lines:
+        if re.match(r'^\s*linux\s', line) and 'console=tty0' in line:
+            newline = '\n' if line.endswith('\n') else ''
+            body = line[:-1] if newline else line
+            body = re.sub(r'\s*\bconsole=tty0\b', '', body)
+            line = body + ' console=tty0' + newline
+        fixed.append(line)
+    with open(grub_cfg, 'w', encoding='utf-8') as f:
+        f.writelines(fixed)
+PY
+}
+
 configure_network_services() {
   # NetworkManager manages Ethernet and Wi-Fi on both images; systemd-resolved does DNS.
   rm -f "$R/etc/systemd/system/systemd-resolved.service" \
@@ -335,7 +380,7 @@ clean_rootfs() {
     systemctl stop user@$U
     systemctl stop roomcurve-updater || true
     # Official images update themselves by default; "local" is only the way this image was built.
-    printf '{"source":"image","autoUpdate":true}\n' > /etc/roomcurve/update-policy.json
+    printf "{\"source\":\"image\",\"autoUpdate\":true}\n" > /etc/roomcurve/update-policy.json
     rm -rf /var/lib/roomcurve/* /var/lib/roomcurve-bluetooth/* \
       /var/lib/roomcurve-update/* /run/roomcurve-update \
       /root/v /root/src /root/hosts.ini /root/.ansible /root/.cache /var/cache/roomcurve
@@ -361,6 +406,11 @@ clean_rootfs() {
 
     apt-get clean
     rm -rf /var/lib/apt/lists/* /var/log/journal/* /tmp/* /etc/ssh/ssh_host_*
+    # Ansible apt tasks use cache_valid_time and check /var/lib/apt/lists mtime
+    # (or update-success-stamp) before deciding to run apt-get update. Mark the
+    # cleaned, empty cache as very old so the first playbook run refreshes it.
+    rm -f /var/lib/apt/periodic/update-success-stamp
+    touch -d @0 /var/lib/apt/lists
     if [ -f /etc/armbian-release ]; then
       rm -f /root/.not_logged_in_yet
       systemctl mask armbian-firstrun.service armbian-resize-filesystem.service 2>/dev/null || true
@@ -372,6 +422,8 @@ clean_rootfs() {
 }
 
 finalize_rootfs() {
+  local old_fs_uuid= old_root_partuuid= old_esp_partuuid=
+  local new_fs_uuid= new_root_partuuid= new_esp_partuuid= new_disk_guid=
   container_nsenter /bin/bash -c 'systemctl poweroff' || true
   for _ in $(seq 40); do
     machinectl show rcos >/dev/null 2>&1 || break
@@ -397,12 +449,38 @@ finalize_rootfs() {
   ls -la "$R/var/lib/roomcurve"
   df -h "$R" | tail -1
 
+  # Give every built image a unique root filesystem/partition identity so
+  # GRUB and the kernel cannot select another RoomCurve disk's root when an
+  # installer USB and an installed target are attached together.
+  if [ "$KIND" = amd64 ]; then
+    old_fs_uuid=$(blkid -c /dev/null -s UUID -o value "${L}p$ROOT")
+    old_root_partuuid=$(blkid -c /dev/null -s PARTUUID -o value "${L}p$ROOT")
+    old_esp_partuuid=$(blkid -c /dev/null -s PARTUUID -o value "${L}p$ESP")
+    new_fs_uuid=$(cat /proc/sys/kernel/random/uuid)
+    new_root_partuuid=$(cat /proc/sys/kernel/random/uuid)
+    new_esp_partuuid=$(cat /proc/sys/kernel/random/uuid)
+    new_disk_guid=$(cat /proc/sys/kernel/random/uuid)
+    python3 "$SRC/ansible/image/rewrite-image-ids" "$R" \
+      --old-fs-uuid "$old_fs_uuid" --new-fs-uuid "$new_fs_uuid" \
+      --old-root-partuuid "$old_root_partuuid" --new-root-partuuid "$new_root_partuuid" \
+      --old-esp-partuuid "$old_esp_partuuid" --new-esp-partuuid "$new_esp_partuuid"
+  fi
+
   fstrim -v "$R" || true
   umount -R "$R"
+  if [ "$KIND" = amd64 ]; then
+    tune2fs -U "$new_fs_uuid" "${L}p$ROOT" >/dev/null
+  fi
   e2fsck -fy "${L}p$ROOT" || true
   zerofree "${L}p$ROOT" || true
   losetup -d "$L"
   L=
+  if [ "$KIND" = amd64 ]; then
+    # Update the GPT entries only after detaching the loop device.
+    sfdisk --part-uuid "$IMG" "$ROOT" "$new_root_partuuid" >/dev/null
+    sfdisk --part-uuid "$IMG" "$ESP" "$new_esp_partuuid" >/dev/null
+    sgdisk -U "$new_disk_guid" "$IMG" >/dev/null
+  fi
 }
 
 shrink_rootfs() {
@@ -551,6 +629,7 @@ main() {
   prepare_build_container
   provision_rootfs
   install_image_files
+  configure_boot_console
   configure_network_services
   clean_rootfs
   finalize_rootfs

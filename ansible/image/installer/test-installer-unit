@@ -1,0 +1,264 @@
+#!/usr/bin/python3
+"""Fast unit tests for installer selection/config logic (no block devices touched)."""
+import json
+import os
+import runpy
+import sys
+import tempfile
+import unittest
+from types import SimpleNamespace
+
+HERE = os.path.dirname(__file__)
+sys.path.insert(0, HERE)
+
+from roomcurve_installer import config, disks, engine  # noqa: E402
+
+
+class ConfigTests(unittest.TestCase):
+    """Parsing, safety validation and size-based disk selection."""
+
+    def test_empty_is_manual(self):
+        c = config.parse_config('ROOMCURVE_INSTALL_DISK=\nROOMCURVE_INSTALL_DISK_SIZE=\n')
+        self.assertFalse(c.auto)
+
+    def test_comments_and_quotes(self):
+        c = config.parse_config(
+            '# hello\nROOMCURVE_INSTALL_DISK="/dev/disk/by-id/ata-DISK_1"\n')
+        self.assertEqual(c.disk, '/dev/disk/by-id/ata-DISK_1')
+        self.assertTrue(c.auto)
+
+    def test_both_is_error(self):
+        with self.assertRaises(config.ConfigError):
+            config.parse_config(
+                'ROOMCURVE_INSTALL_DISK=/dev/disk/by-id/x\n'
+                'ROOMCURVE_INSTALL_DISK_SIZE=128gb\n')
+
+    def test_kernel_name_rejected(self):
+        for value in ('/dev/sda', '/dev/nvme0n1', '/dev/disk/by-id/../sda',
+                      '/etc/passwd'):
+            with self.assertRaises(config.ConfigError, msg=value):
+                config.parse_config(f'ROOMCURVE_INSTALL_DISK={value}\n')
+
+    def test_typo_rejected(self):
+        with self.assertRaises(config.ConfigError):
+            config.parse_config('ROOMCURVE_INSTALL_DISKSIZE=128gb\n')
+
+    def test_size_parser_decimal_units(self):
+        self.assertEqual(config.parse_size('128gb'), 128_000_000_000)
+        self.assertEqual(config.parse_size('1TB'), 1_000_000_000_000)
+        self.assertEqual(config.parse_size(' 1.5 tb '), 1_500_000_000_000)
+        for bad in ('', '128', '128gib', '0gb', '-4gb', 'many'):
+            with self.assertRaises(config.ConfigError, msg=bad):
+                config.parse_size(bad)
+
+    def test_tolerance_threshold(self):
+        self.assertEqual(config.tolerance_for(8_000_000_000), 2_000_000_000)
+        self.assertEqual(config.tolerance_for(8_000_000_001), 4_000_000_000)
+        self.assertEqual(config.tolerance_for(127_999_999_999), 4_000_000_000)
+        self.assertEqual(config.tolerance_for(128_000_000_000), 16_000_000_000)
+        self.assertEqual(config.tolerance_for(1_000_000_000_000), 16_000_000_000)
+
+    def _d(self, name, size):
+        """Minimal stand-in for a Disk with just what choose_by_size reads."""
+        return SimpleNamespace(size=size, display=lambda: name)
+
+    def test_choose_by_size_closest_within_16gb(self):
+        disks_ = [self._d('500gb', 500_000_000_000), self._d('1tb', 1_000_000_000_000),
+                  self._d('2tb', 2_000_000_000_000)]
+        disk, diff = config.choose_by_size(disks_, 1_000_000_000_000, 16_000_000_000)
+        self.assertEqual(disk.display(), '1tb')
+        self.assertEqual(diff, 0)
+
+    def test_choose_by_size_boundaries(self):
+        d = self._d('x', 112_000_000_000)
+        disk, _ = config.choose_by_size([d], 128_000_000_000, 16_000_000_000)
+        self.assertIs(disk, d)
+        with self.assertRaises(config.ConfigError):
+            config.choose_by_size([self._d('y', 111_999_999_999)], 128_000_000_000,
+                                  16_000_000_000)
+
+    def test_tiny_tolerance_is_2gb(self):
+        disk = self._d('8gb', 8_000_000_000)
+        chosen, diff = config.choose_by_size([disk], 6_000_000_000, 2_000_000_000)
+        self.assertIs(chosen, disk)
+        self.assertEqual(diff, 2_000_000_000)
+        with self.assertRaises(config.ConfigError):
+            config.choose_by_size([self._d('8gb', 8_000_000_001)], 6_000_000_000,
+                                  2_000_000_000)
+        # Just above 8 GB uses the 4 GB tier.
+        self.assertEqual(config.tolerance_for(8_000_000_001), 4_000_000_000)
+
+    def test_small_tolerance_is_4gb(self):
+        disk = self._d('64gb', 64_000_000_000)
+        chosen, diff = config.choose_by_size([disk], 60_000_000_000, 4_000_000_000)
+        self.assertIs(chosen, disk)
+        self.assertEqual(diff, 4_000_000_000)
+        with self.assertRaises(config.ConfigError):
+            config.choose_by_size([self._d('64gb', 64_000_000_000)], 59_999_999_999,
+                                  4_000_000_000)
+
+    def test_tie_refused_and_not_broken_by_name(self):
+        disks_ = [self._d('same-a', 128_000_000_000), self._d('same-b', 128_000_000_000)]
+        with self.assertRaises(config.ConfigError) as cm:
+            config.choose_by_size(disks_, 128_000_000_000, 16_000_000_000)
+        self.assertIn('equally close', str(cm.exception))
+
+    def test_no_candidate(self):
+        with self.assertRaises(config.ConfigError):
+            config.choose_by_size([self._d('256gb', 256_000_000_000)], 128_000_000_000,
+                                  16_000_000_000)
+
+
+class DiskTests(unittest.TestCase):
+    """Stable-name resolution and exclusion of unsafe disks."""
+
+    def test_resolve_stable_rejects_installer_and_partition_and_changed_target(self):
+        with tempfile.TemporaryDirectory() as td:
+            dev = os.path.join(td, 'by-id')
+            os.makedirs(dev)
+            sda = os.path.join(td, 'sda')
+            open(sda, 'w').close()
+            link = os.path.join(dev, 'ata-target')
+            os.symlink(sda, link)
+            good = disks.Disk(path=sda, kname='sda', size=128_000_000_000,
+                              stable_id=link)
+            prefixes = (dev + '/',)
+            got = disks.resolve_stable_disk(link, [good], prefixes=prefixes)
+            self.assertIs(got, good)
+            bad = disks.Disk(path=sda, kname='sda', size=128_000_000_000,
+                             reason='this is the installer drive')
+            with self.assertRaises(disks.MediaError):
+                disks.resolve_stable_disk(link, [bad], prefixes=prefixes)
+            part = disks.Disk(path=sda + '1', kname='sda1', size=128_000_000_000)
+            with self.assertRaises(disks.MediaError):
+                disks.resolve_stable_disk(link, [part], prefixes=prefixes)
+            with self.assertRaises(disks.MediaError):
+                disks.resolve_stable_disk('/dev/sda', [good], prefixes=prefixes)
+            with self.assertRaises(disks.MediaError):
+                disks.resolve_stable_disk(link + '-missing', [good], prefixes=prefixes)
+
+    def test_discover_filters(self):
+        # Inject a fake lsblk result and fake sysfs by monkeypatching.
+        real_lsblk = disks.lsblk
+        real_holders = disks._has_holders
+        real_paths = disks._stable_links
+        try:
+            fake = [
+                {'name': 'sda', 'kname': 'sda', 'path': '/dev/sda', 'type': 'disk',
+                 'size': '128035676160', 'ro': False, 'model': 'Target',
+                 'children': [{'name': 'sda1', 'kname': 'sda1', 'path': '/dev/sda1',
+                               'type': 'part', 'mountpoints': []}]},
+                {'name': 'sdb', 'kname': 'sdb', 'path': '/dev/sdb', 'type': 'disk',
+                 'size': '128035676160', 'ro': False, 'model': 'Installer',
+                 'children': [{'name': 'sdb1', 'kname': 'sdb1', 'path': '/dev/sdb1',
+                               'type': 'part', 'mountpoints': ['/']}]},
+                {'name': 'sdc', 'kname': 'sdc', 'path': '/dev/sdc', 'type': 'disk',
+                 'size': '4000000000', 'ro': False, 'model': 'Small',
+                 'children': []},
+                {'name': 'sdd', 'kname': 'sdd', 'path': '/dev/sdd', 'type': 'disk',
+                 'size': '128035676160', 'ro': False, 'model': 'Mounted',
+                 'children': [{'name': 'sdd1', 'kname': 'sdd1', 'path': '/dev/sdd1',
+                               'type': 'part', 'mountpoints': ['/mnt']}]},
+                {'name': 'loop0', 'kname': 'loop0', 'path': '/dev/loop0',
+                 'type': 'loop', 'size': '10'},
+            ]
+            disks.lsblk = lambda device=None: fake
+            disks._has_holders = lambda kname: False
+            disks._stable_links = lambda dev, sub: ({'/dev/sda': ['/dev/disk/by-id/ata-target']}
+                                                    if sub == 'by-id' else {})
+            found = disks.discover_disks(swaps=set(), min_bytes=8_000_000_000,
+                                         installer_disk='/dev/sdb')
+            by_path = {d.path: d for d in found}
+            self.assertTrue(by_path['/dev/sda'].eligible)
+            self.assertFalse(by_path['/dev/sdb'].eligible)
+            self.assertIn('installer', by_path['/dev/sdb'].reason)
+            self.assertFalse(by_path['/dev/sdc'].eligible)
+            self.assertIn('too small', by_path['/dev/sdc'].reason)
+            self.assertFalse(by_path['/dev/sdd'].eligible)
+            self.assertIn('mounted', by_path['/dev/sdd'].reason)
+        finally:
+            disks.lsblk = real_lsblk
+            disks._has_holders = real_holders
+            disks._stable_links = real_paths
+
+
+class EngineTests(unittest.TestCase):
+    """Manifest validation, payload hashing and setup-file copying."""
+
+    def test_manifest_and_payload_hash(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as td:
+            payload = b'compressed payload bytes'
+            raw = b'raw image bytes'
+            open(os.path.join(td, 'roomcurve-os.img.xz'), 'wb').write(payload)
+            digest = hashlib.sha256(payload).hexdigest()
+            raw_digest = hashlib.sha256(raw).hexdigest()
+            open(os.path.join(td, 'manifest.txt'), 'w').write(
+                'payload_file=roomcurve-os.img.xz\n'
+                f'payload_sha256={digest}\n'
+                f'payload_raw_sha256={raw_digest}\n'
+                f'payload_raw_size={len(raw)}\n')
+            manifest = engine.read_manifest(td)
+            engine.verify_payload(manifest, td)
+            open(os.path.join(td, 'roomcurve-os.img.xz'), 'wb').write(b'tampered')
+            with self.assertRaises(engine.InstallError):
+                engine.verify_payload(manifest, td)
+
+    def test_manifest_rejects_path_escape(self):
+        with tempfile.TemporaryDirectory() as td:
+            open(os.path.join(td, 'manifest.txt'), 'w').write(
+                'payload_file=../etc/passwd\n'
+                f'payload_sha256={"0" * 64}\npayload_raw_sha256={"0" * 64}\n'
+                'payload_raw_size=10\n')
+            with self.assertRaises(engine.InstallError):
+                engine.read_manifest(td)
+
+    def test_target_setup_sync_keeps_readme_and_excludes_installer_files(self):
+        with tempfile.TemporaryDirectory() as td:
+            src, dst = os.path.join(td, 'src'), os.path.join(td, 'dst')
+            os.makedirs(src)
+            os.makedirs(dst)
+            for d in (src, dst):
+                open(os.path.join(d, 'roomcurve.txt'), 'w').write(d)
+                open(os.path.join(d, 'all.yml'), 'w').write('old in dst' if d == dst else 'new')
+                open(os.path.join(d, 'README.txt'), 'w').write('README in ' + os.path.basename(d))
+            open(os.path.join(src, 'roomcurve-installer.txt'), 'w').write('auto')
+            open(os.path.join(src, '.roomcurve-installer-done'), 'w').write('done')
+            engine._copy_setup_files(src, dst)
+            self.assertEqual(open(os.path.join(dst, 'all.yml')).read(), 'new')
+            self.assertEqual(open(os.path.join(dst, 'roomcurve.txt')).read(), src)
+            self.assertFalse(os.path.exists(os.path.join(dst, 'roomcurve-installer.txt')))
+            self.assertFalse(os.path.exists(os.path.join(dst, '.roomcurve-installer-done')))
+            self.assertEqual(open(os.path.join(dst, 'README.txt')).read(), 'README in dst')
+
+
+class FirstbootTests(unittest.TestCase):
+    """Guards in the first-boot script."""
+
+    def test_setup_partition_must_be_on_root_disk(self):
+        path = os.path.join(HERE, '..', 'roomcurve-firstboot')
+        mod = runpy.run_path(os.path.abspath(path), run_name='roomcurve_firstboot_test')
+
+        def fake_run(args, **kwargs):
+            """Simulate a root disk with one ROOMCURVE partition."""
+            if args[0] == 'findmnt':
+                return SimpleNamespace(returncode=0, stdout='/dev/sda1\n', stderr='')
+            if args[:2] == ['lsblk', '-n']:
+                return SimpleNamespace(returncode=0, stdout='sda\n', stderr='')
+            tree = {'blockdevices': [{
+                'name': 'sda', 'kname': 'sda', 'path': '/dev/sda', 'type': 'disk',
+                'children': [
+                    {'name': 'sda1', 'kname': 'sda1', 'path': '/dev/sda1',
+                     'type': 'part', 'fstype': 'ext4', 'label': None},
+                    {'name': 'sda2', 'kname': 'sda2', 'path': '/dev/sda2',
+                     'type': 'part', 'fstype': 'vfat', 'label': 'ROOMCURVE'},
+                ]}]}
+            return SimpleNamespace(returncode=0, stdout=json.dumps(tree), stderr='')
+
+        fn = mod['setup_device_on_root_disk']
+        fn.__globals__['run'] = fake_run
+        self.assertEqual(fn(), '/dev/sda2')
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
