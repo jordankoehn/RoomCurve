@@ -58,8 +58,8 @@
 
 - name: Remember the deployment directory
   ansible.builtin.set_fact:
-    roomcurve_deploy_id: "ansible-{{ ansible_date_time.epoch }}"
-    roomcurve_release_dir: "{{ roomcurve_install_dir }}/releases/ansible-{{ ansible_date_time.epoch }}"
+    roomcurve_deploy_id: "ansible-{{ ansible_facts['date_time']['epoch'] }}"
+    roomcurve_release_dir: "{{ roomcurve_install_dir }}/releases/ansible-{{ ansible_facts['date_time']['epoch'] }}"
 
 - name: Create the RoomCurve runtime directories
   ansible.builtin.file:
