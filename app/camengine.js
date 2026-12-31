@@ -6,7 +6,7 @@
   const X = window.cabina, CC = window.CinemaCamilla;
   let ws = null, wsOpen = false, cfg = null, running = false, want = false, vol = { db: 0, mute: false }, listeners = [], pend = {}, poll = null, slow = null, st = null, firCache = {}, stuckN = 0, lastHeal = 0, lastErr = '', lastErrAt = 0;
   let det = { stereoMs: 0, fillMs: 0, mode: 'native' };   // All Channels automatico (come il motore Windows)
-  let dmDet = { stereo: true, stereoMs: 0 };   // Normalizza downmix: sorgente stereo (matrice intatta) o multicanale (normalizzata) / Downmix normalization: stereo source (untouched matrix) or multichannel (normalized)
+  let dmDet = { stereo: true, silentMs: 0 };   // Normalizza downmix: sorgente stereo (matrice intatta) o multicanale (normalizzata e bloccata fino a silenzio + solo stereo) / Downmix normalization: stereo source (untouched matrix) or multichannel (normalized, latched until silence + stereo only)
   const S = () => (window.__app && window.__app.D && window.__app.D.cam) || {};
   const emit = m => listeners.forEach(f => { try { f(m); } catch (e) {} });
   const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -253,13 +253,13 @@
     try {
       switch (o.cmd) {
         case 'devices': await devices(); emit({ ev: 'ready' }); break;
-        case 'config': cfg = o.cfg; if (!cfg || cfg.Upmix !== 'auto') det = { stereoMs: 0, fillMs: 0, mode: 'native' }; dmDet = { stereo: true, stereoMs: 0 }; if (running) await upload(); break;
+        case 'config': cfg = o.cfg; if (!cfg || cfg.Upmix !== 'auto') det = { stereoMs: 0, fillMs: 0, mode: 'native' }; dmDet = { stereo: true, silentMs: 0 }; if (running) await upload(); break;
         case 'volume': vol = { db: o.db || 0, mute: !!o.mute }; await volume(); remember(); break;
         case 'start': {
           want = true; lastErr = '';
           await pulseReady(); await waitOutputSink(15000); await ensure(); await upload(); break;
         }
-        case 'stop': want = false; clearTimeout(remT); if (X.camRemember) X.camRemember({ on: false }); running = false; stuckN = 0; det = { stereoMs: 0, fillMs: 0, mode: 'native' }; dmDet = { stereo: true, stereoMs: 0 }; stopPoll(); try { await call('Stop'); } catch (e) {} status(); break;
+        case 'stop': want = false; clearTimeout(remT); if (X.camRemember) X.camRemember({ on: false }); running = false; stuckN = 0; det = { stereoMs: 0, fillMs: 0, mode: 'native' }; dmDet = { stereo: true, silentMs: 0 }; stopPoll(); try { await call('Stop'); } catch (e) {} status(); break;
         case 'quit': want = false; running = false; stopPoll(); await X.camStop(); break;
       }
       return true;

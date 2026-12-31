@@ -231,18 +231,22 @@
   }
 
   /* Normalize Downmix, come mpv: un ingresso solo stereo (L/R, gli altri canali muti) resta com'è;
-     appena c'è un canale multicanale (centrale, LFE o surround) si usa la matrice normalizzata.
-     Dopo 2 s di soli L/R torna stereo, come il rilevamento di All Channels. stato.stereo parte true.
+     appena c'è un canale multicanale (centrale, LFE o surround) si usa la matrice normalizzata e ci si resta
+     anche durante il silenzio e i passaggi di soli L/R; si torna stereo solo dopo 2 s di silenzio su tutti i
+     canali seguiti da un ingresso solo L/R (niente salti a metà film o dopo una pausa).
      Like mpv: a stereo-only input (L/R, the other channels silent) stays as it is; as soon as a
-     multichannel channel is active (centre, LFE or surround) the normalized matrix is used. After
-     2 s of L/R only it returns to stereo, like the All Channels detection. state.stereo starts true. */
+     multichannel channel is active (centre, LFE or surround) the normalized matrix is used and stays
+     through silence and L/R-only passages; it returns to stereo only after 2 s of all-channel silence
+     followed by stereo-only input (no jumps in the middle of a film or after a pause). */
   function detectDownmixStereo(state, inp, dtMs) {
+    const front = Math.max(inp[0] || 0, inp[1] || 0);
     const mid = Math.max(inp[2] || 0, inp[3] || 0, inp[4] || 0, inp[5] || 0, inp[6] || 0, inp[7] || 0);
-    if (mid >= 1e-4) { state.stereo = false; state.stereoMs = 0; }
-    else if (mid < 1e-5) {
-      state.stereoMs = (state.stereoMs || 0) + dtMs;
-      if (state.stereoMs >= 2000) state.stereo = true;
-    } else state.stereoMs = 0;
+    const any = Math.max(front, mid);
+    if (any < 1e-5) { state.silentMs = Math.min(2000, (state.silentMs || 0) + dtMs); return state.stereo !== false; }
+    const hadLongSilence = (state.silentMs || 0) >= 2000;
+    state.silentMs = 0;
+    if (mid >= 1e-4) state.stereo = false;
+    else if (state.stereo === false && hadLongSilence && front >= 1e-4 && mid < 1e-5) state.stereo = true;
     return state.stereo !== false;
   }
 

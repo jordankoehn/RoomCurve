@@ -489,17 +489,17 @@ public sealed class Graph
     }
     public double Master = 1;
     double curMaster = -1, upMix;          // volume e upmix cambiano con una rampa, mai di colpo
-    readonly double dmNorm; double dmGain; int dmHold; readonly int dmHoldSamples;   // Normalizza downmix: matrice intatta per stereo, normalizzata per multicanale / Downmix normalization: untouched matrix for stereo, normalized for multichannel
+    readonly double dmNorm; double dmGain; bool dmMulti; int dmSilent, dmSilentSamples;   // Normalizza downmix: matrice intatta per stereo, normalizzata per multicanale, bloccata finché non c'è silenzio e poi solo stereo / Downmix normalization: untouched matrix for stereo, normalized for multichannel, latched until silence followed by stereo only
     readonly double[][] workU = new double[CH][];
     readonly Upmixer upx;
     readonly ArtProc art; readonly double[][] artIn = new double[8][]; readonly Chain[] artPre = new Chain[8];
     readonly StanzaFx fx; readonly Tetto tetto;
-    public void CopyStateFrom(Graph g) { curMaster = g.curMaster; upMix = g.upMix; if (dmNorm == g.dmNorm) { dmGain = g.dmGain; dmHold = g.dmHold; } tetto?.Da(g.tetto); }
+    public void CopyStateFrom(Graph g) { curMaster = g.curMaster; upMix = g.upMix; if (dmNorm == g.dmNorm) { dmGain = g.dmGain; dmMulti = g.dmMulti; dmSilent = g.dmSilent; } tetto?.Da(g.tetto); }
 
     public Graph(GraphConfig c, double fs, int block)
     {
         cfg = c; this.fs = fs; B = block;
-        dmNorm = c.DmNorm > 1 ? c.DmNorm : 1; dmGain = dmNorm; dmHold = 0; dmHoldSamples = (int)(fs * 2);
+        dmNorm = c.DmNorm > 1 ? c.DmNorm : 1; dmGain = dmNorm; dmMulti = false; dmSilentSamples = (int)(fs * 2); dmSilent = dmSilentSamples;
         for (int k = 0; k < CH; k++) { work[k] = new double[B]; tmp[k] = new double[B]; workU[k] = new double[B]; }
         mp = Fix(c.MatPass); mu = Fix(c.MatUp ?? c.MatPass); mf = Fix(c.MatFill ?? c.MatPass);
         if (c.UpAdaptive && c.Layout >= 6) upx = new Upmixer(fs, c.UpStyle ?? "full", c.Layout == 8, B);
@@ -603,14 +603,29 @@ public sealed class Graph
         if (blend) { double u = u0; for (int i = 0; i < n; i++) u = upT > u ? Math.Min(upT, u + step) : Math.Max(upT, u - step); upMix = u; }
         if (dmNorm > 1)
         {
-            // come mpv: la matrice normalizzata vale solo quando il segnale è multicanale; solo L/R resta com'era
-            // like mpv: the normalized matrix applies only when the signal is multichannel; L/R-only stays as it was
-            bool multi = false;
-            for (int j = 2; j < 8 && !multi; j++)
+            // come mpv: una volta visto un segnale multicanale si resta sulla matrice normalizzata anche
+            // durante il silenzio e i passaggi di soli L/R; si torna stereo solo dopo 2 s di silenzio
+            // su tutti i canali seguiti da un ingresso solo L/R
+            // like mpv: once a multichannel signal is seen, stay on the normalized matrix through silence
+            // and L/R-only passages; return to stereo only after 2 s of all-channel silence followed by
+            // stereo-only input
+            bool multi = false, front = false, midAny = false, any = false;
+            for (int j = 0; j < 8; j++)
                 for (int i = 0; i < n; i++)
-                    if (Math.Abs(input[j][i]) >= 1e-5) { multi = true; break; }
-            if (multi) dmHold = dmHoldSamples; else dmHold = Math.Max(0, dmHold - n);
-            double target = dmHold > 0 ? 1.0 : dmNorm;
+                {
+                    double a = Math.Abs(input[j][i]);
+                    if (a >= 1e-5) { any = true; if (j >= 2) midAny = true; }
+                    if (a >= 1e-4) { if (j < 2) front = true; else multi = true; }
+                }
+            bool hadLongSilence = dmSilent >= dmSilentSamples;
+            if (any)
+            {
+                dmSilent = 0;
+                if (multi) { if (hadLongSilence && !dmMulti) dmGain = 1.0; dmMulti = true; }
+                else if (dmMulti && hadLongSilence && front && !midAny) { dmMulti = false; dmGain = dmNorm; }
+            }
+            else dmSilent = Math.Min(dmSilentSamples, dmSilent + n);
+            double target = dmMulti ? 1.0 : dmNorm;
             double dstep = (dmNorm - 1.0) / Math.Max(1, (int)(fs * 0.02));
             double g = dmGain;
             for (int i = 0; i < n; i++)

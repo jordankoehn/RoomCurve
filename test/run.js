@@ -1063,12 +1063,32 @@ console.log('RTA: rumore rosa ideale letto piatto sui terzi d\'ottava');
     const row = b.mixers.rc_ingresso.mapping.find(m => m.dest === 0), s = row && row.sources.find(x => x.channel === 0); return s ? s.gain : 0; };
   near(dBuild({ ...cm, DmStereo: false }), cm.MatPass[0][0], 1e-6, 'CamillaDSP multicanale: usa la matrice normalizzata');
   near(dBuild({ ...cm, DmStereo: true }), cm.MatPass[0][0] * cm.DmNorm, 1e-6, 'CamillaDSP stereo: usa la matrice intatta');
-  const dm = { stereo: true, stereoMs: 0 };
+  const dm = { stereo: true, silentMs: 0 };
   CC.detectDownmixStereo(dm, [0.5, 0.5, 0, 0, 0, 0, 0, 0], 100); ok(dm.stereo === true, 'normalizza downmix: stereo puro resta stereo');
-  CC.detectDownmixStereo(dm, [0.5, 0.5, 0.4, 0, 0, 0, 0, 0], 100); ok(dm.stereo === false, 'normalizza downmix: il centrale attivo passa a multicanale');
-  for (let i = 0; i < 19; i++) CC.detectDownmixStereo(dm, [0.5, 0.5, 0, 0, 0, 0, 0, 0], 100);
-  ok(dm.stereo === false, 'normalizza downmix: meno di 2 s di soli L/R resta multicanale');
-  CC.detectDownmixStereo(dm, [0.5, 0.5, 0, 0, 0, 0, 0, 0], 100); ok(dm.stereo === true, 'normalizza downmix: 2 s di soli L/R torna stereo');
+  CC.detectDownmixStereo(dm, [0.5, 0.5, 0.4, 0, 0, 0, 0, 0], 100);
+  const gMulti = dBuild({ ...cm, DmStereo: dm.stereo });
+  ok(dm.stereo === false, 'normalizza downmix: il centrale attivo passa a multicanale');
+  for (let i = 0; i < 50; i++) CC.detectDownmixStereo(dm, [0.5, 0.5, 0, 0, 0, 0, 0, 0], 100);
+  ok(dm.stereo === false && dBuild({ ...cm, DmStereo: dm.stereo }) === gMulti, 'normalizza downmix: 5 s di soli L/R restano multicanale, stessa matrice');
+  CC.detectDownmixStereo(dm, [0.5, 0.5, 0.4, 0, 0, 0, 0, 0], 100);
+  ok(dm.stereo === false && dBuild({ ...cm, DmStereo: dm.stereo }) === gMulti, 'normalizza downmix: il centrale torna senza cambiare livello');
+  for (let i = 0; i < 19; i++) CC.detectDownmixStereo(dm, [0, 0, 0, 0, 0, 0, 0, 0], 100);
+  ok(dm.stereo === false, 'normalizza downmix: meno di 2 s di silenzio non sbloccano');
+  CC.detectDownmixStereo(dm, [0, 0, 0, 0, 0, 0, 0, 0], 100);
+  ok(dm.stereo === false, 'normalizza downmix: 2 s di silenzio da soli non tornano stereo');
+  { // 5.1 -> silence -> 5.1 -> silence -> stereo
+    const q = { stereo: true, silentMs: 0 };
+    CC.detectDownmixStereo(q, [0.5, 0.5, 0.4, 0, 0, 0, 0, 0], 100);
+    for (let i = 0; i < 20; i++) CC.detectDownmixStereo(q, [0, 0, 0, 0, 0, 0, 0, 0], 100);
+    CC.detectDownmixStereo(q, [0.5, 0.5, 0.4, 0, 0, 0, 0, 0], 100);
+    ok(q.stereo === false, 'normalizza downmix: 5.1 -> silenzio -> 5.1 resta normalizzato (nessun salto dopo la pausa)');
+    for (let i = 0; i < 20; i++) CC.detectDownmixStereo(q, [0, 0, 0, 0, 0, 0, 0, 0], 100);
+    ok(q.stereo === false, 'normalizza downmix: 5.1 -> silenzio -> 5.1 -> silenzio resta normalizzato');
+    CC.detectDownmixStereo(q, [0.5, 0.5, 0, 0, 0, 0, 0, 0], 100);
+    ok(q.stereo === true, 'normalizza downmix: 5.1 -> silenzio -> 5.1 -> silenzio -> stereo torna alla matrice intatta');
+  }
+  CC.detectDownmixStereo(dm, [0.5, 0.5, 0, 0, 0, 0, 0, 0], 100);
+  ok(dm.stereo === true, 'normalizza downmix: dopo lo sblocco lo stereo resta intatto');
   // calibrazione salvata prima della 3.20.0: il centrale resta com'era finché non la si salva di nuovo
   const old = D.engineConfig({ ...p0, dialog: 6, calib: { date: 'x' } }, { layout: '2.0', fs: 48000 }), neu = D.engineConfig({ ...p0, dialog: 6, suono: 2, calib: { date: 'x' } }, { layout: '2.0', fs: 48000 });
   near(rel(old), rel(base), 1e-6, 'calibrazione di prima: stesso centrale'); near(rel(neu) - rel(base), 6, 0.01, 'calibrazione nuova: centrale +6 dB');
