@@ -326,6 +326,7 @@ public sealed class GraphConfig
     public bool Bypass { get; set; }
     public bool Measuring { get; set; }                  // si sta misurando: orologio fisso (vedi ClockReg)
     public string Upmix { get; set; } = "auto";          // off | on | auto
+    public double DmNorm { get; set; } = 1;              // Normalizza downmix: fattore della matrice normalizzata (1 = spento) / Downmix normalization: scale factor of the normalized matrix (1 = off)
     public double[][] MatPass { get; set; }              // [uscita][ingresso] 8x8
     public double[][] MatUp { get; set; }                // matrice All Channels per lo stereo
     public double[][] MatFill { get; set; }              // matrice film 5.1 su 7.1: posteriori = surround, stesso livello
@@ -488,15 +489,17 @@ public sealed class Graph
     }
     public double Master = 1;
     double curMaster = -1, upMix;          // volume e upmix cambiano con una rampa, mai di colpo
+    readonly double dmNorm; double dmGain; int dmHold; readonly int dmHoldSamples;   // Normalizza downmix: matrice intatta per stereo, normalizzata per multicanale / Downmix normalization: untouched matrix for stereo, normalized for multichannel
     readonly double[][] workU = new double[CH][];
     readonly Upmixer upx;
     readonly ArtProc art; readonly double[][] artIn = new double[8][]; readonly Chain[] artPre = new Chain[8];
     readonly StanzaFx fx; readonly Tetto tetto;
-    public void CopyStateFrom(Graph g) { curMaster = g.curMaster; upMix = g.upMix; tetto?.Da(g.tetto); }
+    public void CopyStateFrom(Graph g) { curMaster = g.curMaster; upMix = g.upMix; if (dmNorm == g.dmNorm) { dmGain = g.dmGain; dmHold = g.dmHold; } tetto?.Da(g.tetto); }
 
     public Graph(GraphConfig c, double fs, int block)
     {
         cfg = c; this.fs = fs; B = block;
+        dmNorm = c.DmNorm > 1 ? c.DmNorm : 1; dmGain = dmNorm; dmHold = 0; dmHoldSamples = (int)(fs * 2);
         for (int k = 0; k < CH; k++) { work[k] = new double[B]; tmp[k] = new double[B]; workU[k] = new double[B]; }
         mp = Fix(c.MatPass); mu = Fix(c.MatUp ?? c.MatPass); mf = Fix(c.MatFill ?? c.MatPass);
         if (c.UpAdaptive && c.Layout >= 6) upx = new Upmixer(fs, c.UpStyle ?? "full", c.Layout == 8, B);
@@ -598,6 +601,25 @@ public sealed class Graph
             }
         }
         if (blend) { double u = u0; for (int i = 0; i < n; i++) u = upT > u ? Math.Min(upT, u + step) : Math.Max(upT, u - step); upMix = u; }
+        if (dmNorm > 1)
+        {
+            // come mpv: la matrice normalizzata vale solo quando il segnale è multicanale; solo L/R resta com'era
+            // like mpv: the normalized matrix applies only when the signal is multichannel; L/R-only stays as it was
+            bool multi = false;
+            for (int j = 2; j < 8 && !multi; j++)
+                for (int i = 0; i < n; i++)
+                    if (Math.Abs(input[j][i]) >= 1e-5) { multi = true; break; }
+            if (multi) dmHold = dmHoldSamples; else dmHold = Math.Max(0, dmHold - n);
+            double target = dmHold > 0 ? 1.0 : dmNorm;
+            double dstep = (dmNorm - 1.0) / Math.Max(1, (int)(fs * 0.02));
+            double g = dmGain;
+            for (int i = 0; i < n; i++)
+            {
+                g = target < g ? Math.Max(target, g - dstep) : Math.Min(target, g + dstep);
+                for (int k = 0; k < used; k++) work[k][i] *= g;
+            }
+            dmGain = g;
+        }
         fx?.Process(work, used, n);   // dopo la matrice (work ha il programma per canale), prima di bassi e correzione
         // 2) gestione dei bassi
         if (cfg.BmOn)

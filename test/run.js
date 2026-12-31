@@ -1041,8 +1041,37 @@ console.log('RTA: rumore rosa ideale letto piatto sui terzi d\'ottava');
   const nm = D.engineConfig({ ...p0, dialog: 6, dmNorm: true }, { layout: '2.0', fs: 48000 });
   near(nm.MatPass[0].reduce((s, v) => s + Math.abs(v), 0), 1, 1e-6, 'normalizza downmix: somma dei coefficienti per uscita = 1');
   near(rel(nm), rel(boost), 0.01, 'normalizza downmix: il rapporto centro/frontale resta quello scelto');
+  ok(nm.DmNorm > 1, 'normalizza downmix: il fattore DmNorm è passato al motore');
+  near(nm.MatPass[0][0] * nm.DmNorm, base.MatPass[0][0], 1e-9, 'normalizza downmix stereo: L resta al suo livello');
+  near(nm.MatPass[1][1] * nm.DmNorm, base.MatPass[1][1], 1e-9, 'normalizza downmix stereo: R resta al suo livello');
+  near(nm.MatPass[0][2] * nm.DmNorm, boost.MatPass[0][2], 1e-9, 'normalizza downmix stereo: anche il centrale resta com\'era');
   const quiet = D.engineConfig({ ...p0, dmNorm: true }, { layout: '2.0', fs: 48000 });
   near(quiet.MatPass[0].reduce((s, v) => s + Math.abs(v), 0), 1, 1e-6, 'normalizza downmix: senza boost scala comunque alla somma 1');
+  // 2.1 senza subwoofer: l'LFE finisce su L e R dopo la riduzione, quindi si normalizza alla fine
+  const ns = D.normPreset({ ...p0, suono: 2, noSub: true }), n0 = D.engineConfig(ns, { layout: '2.1', fs: 48000 }), n1 = D.engineConfig({ ...ns, dmNorm: true }, { layout: '2.1', fs: 48000 });
+  near(n1.MatPass[0].reduce((s, v) => s + Math.abs(v), 0), 1, 1e-6, 'normalizza downmix, 2.1 senza sub: somma 1 anche con l\'LFE');
+  near(n1.MatPass[0][3] / n1.MatPass[0][0], n0.MatPass[0][3] / n0.MatPass[0][0], 1e-6, 'normalizza downmix, 2.1 senza sub: l\'LFE non sale rispetto alle casse');
+  near(n1.MatPass[0][0] * n1.DmNorm, n0.MatPass[0][0], 1e-9, 'normalizza downmix, 2.1 senza sub: il percorso stereo resta intatto');
+  for (const lay of ['2.0', '2.1']) for (const q of [{}, { noSub: true }, { noSub: true, suono: 2 }, { suono: 2, tetto: true }]) {
+    const off = D.engineConfig({ ...p0, ...q }, { layout: lay, fs: 48000 }), on = D.engineConfig({ ...p0, ...q, dmNorm: true }, { layout: lay, fs: 48000 });
+    const un = on.MatPass.map(r => r.map(v => v * on.DmNorm));
+    ok(un.every((r, k) => r.every((v, j) => Math.abs(v - off.MatPass[k][j]) < 1e-9)) && on.MatUp.every((r, k) => r.every((v, j) => Math.abs(v * on.DmNorm - off.MatUp[k][j]) < 1e-9)), `${lay}: la matrice stereo intatta ricostruisce quella senza normalizzazione (${JSON.stringify(q)})`);
+    if (!q.tetto) ok(on.MatPass.every(r => r.reduce((s, v) => s + Math.abs(v), 0) <= 1 + 1e-9), `${lay}: normalizza downmix tiene ogni uscita entro 1 (${JSON.stringify(q)})`);
+  }
+  const CC = require('../app/camilla.js'), cm = D.engineConfig({ ...p0, suono: 2, dmNorm: true }, { layout: '2.0', fs: 48000 });
+  const dBuild = cfg => { const b = CC.build(cfg, { samplerate: 48000, chunksize: 1024, capture: { type: 'Pulse', channels: 8 }, playback: { type: 'Pulse', channels: 2 }, inOrder: 'wav', outOrder: 'wav' });
+    const row = b.mixers.rc_ingresso.mapping.find(m => m.dest === 0), s = row && row.sources.find(x => x.channel === 0); return s ? s.gain : 0; };
+  near(dBuild({ ...cm, DmStereo: false }), cm.MatPass[0][0], 1e-6, 'CamillaDSP multicanale: usa la matrice normalizzata');
+  near(dBuild({ ...cm, DmStereo: true }), cm.MatPass[0][0] * cm.DmNorm, 1e-6, 'CamillaDSP stereo: usa la matrice intatta');
+  const dm = { stereo: true, stereoMs: 0 };
+  CC.detectDownmixStereo(dm, [0.5, 0.5, 0, 0, 0, 0, 0, 0], 100); ok(dm.stereo === true, 'normalizza downmix: stereo puro resta stereo');
+  CC.detectDownmixStereo(dm, [0.5, 0.5, 0.4, 0, 0, 0, 0, 0], 100); ok(dm.stereo === false, 'normalizza downmix: il centrale attivo passa a multicanale');
+  for (let i = 0; i < 19; i++) CC.detectDownmixStereo(dm, [0.5, 0.5, 0, 0, 0, 0, 0, 0], 100);
+  ok(dm.stereo === false, 'normalizza downmix: meno di 2 s di soli L/R resta multicanale');
+  CC.detectDownmixStereo(dm, [0.5, 0.5, 0, 0, 0, 0, 0, 0], 100); ok(dm.stereo === true, 'normalizza downmix: 2 s di soli L/R torna stereo');
+  // calibrazione salvata prima della 3.20.0: il centrale resta com'era finché non la si salva di nuovo
+  const old = D.engineConfig({ ...p0, dialog: 6, calib: { date: 'x' } }, { layout: '2.0', fs: 48000 }), neu = D.engineConfig({ ...p0, dialog: 6, suono: 2, calib: { date: 'x' } }, { layout: '2.0', fs: 48000 });
+  near(rel(old), rel(base), 1e-6, 'calibrazione di prima: stesso centrale'); near(rel(neu) - rel(base), 6, 0.01, 'calibrazione nuova: centrale +6 dB');
 }
 { // chi ha salvato prima della 3.20.0 e non tocca niente sente lo stesso suono di allora: le correzioni valgono dal prossimo salvataggio
   console.log('Calibrazioni salvate prima della 3.20.0: stesso suono');
